@@ -91,7 +91,8 @@
   const MOODS = {
     golden: { top: C(.05, .22, .8), bot: C(.62, .76, .98), dir: [-.7, .35, .5], si: 3.0, fog: .0026, hemi: .8, exp: 1.1 },
     noon: { top: C(.04, .2, .85), bot: C(.55, .75, 1), dir: [-.3, .85, .3], si: 3.6, fog: .0016, hemi: .95, exp: 1.1 },
-    fog: { top: C(.45, .5, .56), bot: C(.62, .65, .68), dir: [-.5, .35, .4], si: 1.1, fog: .011, hemi: .95, exp: 1.1 }
+    fog: { top: C(.45, .5, .56), bot: C(.62, .65, .68), dir: [-.5, .35, .4], si: 1.1, fog: .011, hemi: .95, exp: 1.1 },
+    rain: { top: C(.2, .23, .28), bot: C(.4, .43, .48), dir: [-.4, .5, .3], si: .7, fog: .0072, hemi: .9, exp: 1.12 }
   };
   let mood = MOODS[saved.mood] ? saved.mood : 'golden', nightV = 0;
   const skyU = { top: { value: new T.Color() }, bot: { value: new T.Color() }, sun: { value: SUN }, moon: { value: new T.Vector3(.3, .55, .4).normalize() }, night: { value: 0 }, time: { value: 0 }, cloud: { value: 1 } };
@@ -143,7 +144,7 @@ void main(){
   const sky = new T.Mesh(new T.SphereGeometry(950, 32, 20), skyMat); sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
   const nTop = C(0, .002, .02), nBot = C(.004, .008, .03), lit = [], carEnv = [];
   function setNight(n) {
-    const m = MOODS[mood]; nightV = n; SUN.set(...m.dir).normalize(); skyU.cloud.value = mood === 'fog' ? 1.6 : 1;
+    const m = MOODS[mood]; nightV = n; SUN.set(...m.dir).normalize(); skyU.cloud.value = (mood === 'fog' || mood === 'rain') ? 1.7 : 1;
     skyU.night.value = n; skyU.top.value.copy(m.top).lerp(nTop, n); skyU.bot.value.copy(m.bot).lerp(nBot, n); (scene.background = scene.background || new T.Color()).copy(skyU.bot.value); scene.fog.color.copy(skyU.bot.value); scene.fog.density = m.fog * (1 + n * .6);
     sun.intensity = lerp(m.si, 0, n); moonL.intensity = n * .7; hemi.intensity = lerp(m.hemi, .2, n); renderer.toneMappingExposure = lerp(m.exp, 1.3, n);
     lit.forEach(l => { l.m.emissiveIntensity !== undefined ? l.m.emissiveIntensity = l.k * n : l.m.intensity = l.k * n; });
@@ -285,6 +286,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
 
   /* ---------- pomocné: geometrie a slučování ---------- */
   const dm = new T.Object3D(), tc = new T.Color();
+  const houseList = [], treePos = [], roadMats = [];
   const paint = (g, c) => { const n = g.attributes.position.count, a = new Float32Array(n * 3), col = new T.Color(c); for (let i = 0; i < n; i++) { a[i * 3] = col.r; a[i * 3 + 1] = col.g; a[i * 3 + 2] = col.b; } g.setAttribute('color', new T.BufferAttribute(a, 3)); return g; };
   const boxG = (w, h, d, x, y, z, col) => {   // box s UV podle metrů (omítka se neroztahuje)
     const g = new T.BoxGeometry(w, h, d), uv = g.attributes.uv, sc = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
@@ -336,7 +338,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
     const m = new T.Mesh(g, mat); m.receiveShadow = true; scene.add(m); return m;
   }
-  const rmat = (map, f) => std({ map, roughness: .93, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: f });
+  const rmat = (map, f) => { const m = std({ map, roughness: .93, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: f }); roadMats.push(m); return m; };
   const road2 = rmat(roadTex(2), -2), road3 = rmat(roadTex(3), -4), plainMat = rmat(plainAsph, -3), shoulderMat = rmat(gravelTex, -1);
   const line = (x0, x1, st0) => { const a = []; for (let x = x0; x <= x1 + .1; x += st0) a.push([x, HP, ZB]); return a; };
   ribbon(pathA, 9.8, shoulderMat, .05);                                   // štěrková krajnice vesnické silnice
@@ -411,8 +413,10 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   }
   const houseQ = HT.map(() => []);
   function house(x, z, w, d, h, col, roofCol, facing) {   // jen zařadí dům; vykreslí se najednou přes InstancedMesh
-    const t = clamp(Math.floor((w - 8) * 1.5), 0, 5);
-    houseQ[t].push({ x, y: H(x, z) - .12, z, f: facing, col, rc: roofCol, s: .94 + ((Math.abs(Math.sin(x * 12.9 + z * 7.3)) * 43758.5) % 1) * .14 });
+    const t = clamp(Math.floor((w - 8) * 1.5), 0, 5), T0 = HT[t], sc = .94 + ((Math.abs(Math.sin(x * 12.9 + z * 7.3)) * 43758.5) % 1) * .14;
+    houseQ[t].push({ x, y: H(x, z) - .12, z, f: facing, col, rc: roofCol, s: sc });
+    const aw = T0.annex ? T0.w * .42 : 0, hw = (T0.w / 2 + (aw ? (aw - .1) / 2 : 0)) * sc, cx = aw ? (aw - .1) / 2 * sc : 0, hd = T0.d / 2 * sc, dz = (T0.d / 2 + 1.7) * sc;
+    houseList.push({ x, z, f: facing, hw, hd, cx, r2: (hw + hd + 4) ** 2, door: [x + Math.sin(facing) * dz, z + Math.cos(facing) * dz], num: houseList.length * 3 + 7 });
   }
   function buildHouses() {
     houseQ.forEach((arr, ti) => {
@@ -564,9 +568,14 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     dm.position.set(x, y - .1, z); dm.rotation.set((rnd() - .5) * .08, rnd() * 6.28, (rnd() - .5) * .08);
     dm.scale.set(s * (.9 + rnd() * .25), s * (kind === 2 ? 1 + rnd() * .4 : kind === 3 ? 1 + rnd() * .3 : .9 + rnd() * .35), s * (.9 + rnd() * .25)); dm.updateMatrix();
     treeM[kind].setMatrixAt(n, dm.matrix);
+    treePos.push([x, z, .5 * s]);
     const au = (kind === 0 || kind === 1 || kind === 3) && rnd() < .08;   // občas podzimní strom
     tc.setRGB(au ? 1.9 : .85 + rnd() * .4, au ? 1.0 : .88 + rnd() * .3, au ? .5 : .85 + rnd() * .3); treeM[kind].setColorAt(n, tc);
   }
+  houseList.forEach(h => { for (let k = 0; k < 2; k++) {   // zahradní stromy za domy
+    if (treeN[1] >= NT - 2) break; const ox = (k ? 1 : -1) * (h.hw + 2.5 + rnd() * 2), oz = -(h.hd + 1 + rnd() * 3), c = Math.cos(h.f), sn = Math.sin(h.f), x = h.x + ox * c + oz * sn, z = h.z - ox * sn + oz * c;
+    if (dRoad(x, z) < 7) continue; const sc = .5 + rnd() * .3, n = treeN[1]++; dm.position.set(x, H(x, z) - .1, z); dm.rotation.set(0, rnd() * 6.28, 0); dm.scale.set(sc, sc, sc); dm.updateMatrix();
+    treeM[1].setMatrixAt(n, dm.matrix); tc.setRGB(.9 + rnd() * .3, .95, .8 + rnd() * .2); treeM[1].setColorAt(n, tc); treePos.push([x, z, .35]); } });
   treeM.forEach((m, i) => { m.count = treeN[i]; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; });
 
   /* ---------- tráva a luční kvítí (kývají se ve větru) ---------- */
@@ -811,7 +820,8 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   const look = new T.Vector3(), cpos = new T.Vector3(); let camInit = false;
   function reset() {
     const p = pathAt(0), r = [-p.tz, p.tx];
-    st = { mode: 'idle', x: p.x + r[0] * 1.75, z: p.z + r[1] * 1.75, psi: Math.atan2(-p.tx, -p.tz), v: 0, s: 0, fuel: FUEL, time: 0, t: 0, blink: false, blinkOn: false, sig: false, penalty: 0, steer: 0, delta: 0, revT: 0, sleep: 0, wheel: 0, rust: false, tip: '', tipT: 0, sleepT: 0, done: 0, B: false, bumpT: 0, tA: 3, tB: 2, wrong: false };
+    st = { mode: 'idle', x: p.x + r[0] * 1.75, z: p.z + r[1] * 1.75, psi: Math.atan2(-p.tx, -p.tz), v: 0, s: 0, fuel: FUEL, time: 0, t: 0, blink: false, blinkOn: false, sig: false, penalty: 0, steer: 0, delta: 0, revT: 0, sleep: 0, wheel: 0, rust: false, tip: '', tipT: 0, sleepT: 0, done: 0, B: false, bumpT: 0, tA: 3, tB: 2, wrong: false, money: 0, shift: 540, hasBag: false, hint: '', stopT: 0, blinkPrev: false };
+    JOB.cur = null; JOB.next = 5; marker.visible = false; char.visible = false; fs.phase = 0;
     npcs.forEach(n => { n.on = false; n.c.car.visible = false; });
     setNight(0); sleepBox.classList.remove('on'); camInit = false; applySkin(skin);
   }
@@ -824,8 +834,274 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     n.c.car.visible = true;
   }
 
+
+  /* ==================== NOVÉ: postava, vystupování, zakázky, počasí, zvuk, mobil ==================== */
+  const act = { exit: 0, fuel: 0 }, joy = { x: 0, y: 0, on: false };
+  let gmode = saved.gm === 'job' ? 'job' : 'story';
+  const fs = { x: 0, y: 0, z: 0, yaw: 0, camYaw: 0, phase: 0, moving: 0, stepN: 0 };
+  const JOB = { cur: null, next: 4 };
+  const PICK = at(-3.7, 25.5), PUMPS = [at(14.5, 38), at(19.5, 38), at(13.75, 27), at(18.25, 27)];
+  const nearPump = (x, z) => PUMPS.some(p => Math.hypot(x - p[0], z - p[1]) < 6.5);
+  const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
+
+  /* ---------- styly pro nové prvky (panel zakázek, dotykové ovládání) ---------- */
+  { const sty = document.createElement('style'); sty.textContent = `
+#g-job{position:absolute;left:12px;top:78px;z-index:11;min-width:200px;max-width:min(300px,46%);padding:.5em .8em;border-radius:10px;background:rgba(16,18,20,.82);border:1px solid #4a5055;color:#e8e2d3;font:600 clamp(.7rem,1.5vw,.9rem) Barlow,sans-serif;pointer-events:none;display:none}
+#g-job .gj-top{display:flex;justify-content:space-between;gap:1em;margin-bottom:.25em}#g-job #gj-money{color:#ffd21f;font-size:1.25em}
+#g-job #gj-title{line-height:1.25;margin-bottom:.3em}#g-job .gj-row{display:flex;align-items:center;gap:.7em}
+#g-job #gj-arr{display:inline-block;font-size:1.6em;color:#ffd21f;line-height:1;transition:transform .1s}
+#g-job .gj-bar{height:5px;margin-top:.4em;background:#000;border-radius:5px;overflow:hidden}#g-job .gj-bar i{display:block;height:100%;width:0;background:#8fe36d}
+#g-touch{position:absolute;inset:0;z-index:12;pointer-events:none;display:none;user-select:none;-webkit-user-select:none;touch-action:none}
+#g-touch.on{display:block}
+#g-touch[data-m=foot] .gt-drive,#g-touch[data-m=drive] .gt-foot{display:none}
+#g-touch .gt{position:absolute;display:flex;gap:1.6vmin;align-items:flex-end}
+#g-touch .gt-L{left:2.5%;bottom:4%}#g-touch .gt-R{right:2.5%;bottom:4%}#g-touch .gt-M{left:50%;bottom:3%;transform:translateX(-50%)}
+#g-touch button{pointer-events:auto;touch-action:none;width:clamp(48px,10vmin,88px);height:clamp(48px,10vmin,88px);border-radius:50%;border:2px solid rgba(255,255,255,.35);background:rgba(20,22,24,.55);color:#fff;font:700 clamp(.65rem,1.8vmin,1rem) Barlow,sans-serif;text-transform:uppercase;backdrop-filter:blur(3px)}
+#g-touch button.big{width:clamp(64px,14vmin,118px);height:clamp(64px,14vmin,118px);background:rgba(60,160,70,.5)}
+#g-touch button.dn{background:rgba(255,210,31,.75);color:#111}
+#g-touch .gt-M button{width:auto;height:clamp(34px,7vmin,54px);border-radius:999px;padding:0 1em}
+#gt-joy{pointer-events:auto;touch-action:none;position:relative;width:clamp(100px,22vmin,170px);height:clamp(100px,22vmin,170px);border-radius:50%;background:rgba(20,22,24,.45);border:2px solid rgba(255,255,255,.3)}
+#gt-joy i{position:absolute;left:50%;top:50%;width:42%;height:42%;margin:-21% 0 0 -21%;border-radius:50%;background:rgba(255,255,255,.55)}`;
+    document.head.appendChild(sty); }
+
+  /* ---------- postava Kotlika (chodí, běhá, nese jídlo) ---------- */
+  const char = new T.Group(); char.visible = false; scene.add(char);
+  let legL, legR, armL, armR;
+  (() => {
+    const skinM = std({ color: 0xe3b393, roughness: .6 }), jacketM = std({ color: 0x2f4f80, roughness: .85 }), pantsM = std({ color: 0x2a2d34, roughness: .9 }), capM = std({ color: 0xd9892b, roughness: .9 }), shoeM = std({ color: 0x15161a, roughness: .8 }), darkM = std({ color: 0x1c1d20 });
+    const part = (g0, m, x, y, z, par = char) => { const o = new T.Mesh(g0, m); o.position.set(x, y, z); o.castShadow = true; par.add(o); return o; };
+    part(new T.BoxGeometry(.4, .58, .22), jacketM, 0, 1.12, 0); part(new T.BoxGeometry(.42, .14, .24), pantsM, 0, .8, 0);
+    part(new T.SphereGeometry(.115, 16, 12), skinM, 0, 1.56, 0).scale.set(1, 1.15, 1);
+    part(new T.SphereGeometry(.125, 14, 8, 0, Math.PI * 2, 0, Math.PI * .55), capM, 0, 1.6, 0);
+    for (const s of [-1, 1]) part(new T.BoxGeometry(.03, .02, .01), darkM, s * .045, 1.58, -.108);
+    part(new T.SphereGeometry(.02, 8, 8), skinM, 0, 1.54, -.116);
+    const limb = (g0, m, x, y, len) => { const gr = new T.Group(); gr.position.set(x, y, 0); char.add(gr); const o = new T.Mesh(g0, m); o.position.y = -len / 2; o.castShadow = true; gr.add(o); return gr; };
+    legL = limb(new T.BoxGeometry(.16, .78, .18), pantsM, -.11, .78, .78); legR = limb(new T.BoxGeometry(.16, .78, .18), pantsM, .11, .78, .78);
+    for (const l of [legL, legR]) part(new T.BoxGeometry(.17, .08, .27), shoeM, 0, -.76, -.05, l);
+    armL = limb(new T.BoxGeometry(.12, .55, .14), jacketM, -.27, 1.38, .55); armR = limb(new T.BoxGeometry(.12, .55, .14), jacketM, .27, 1.38, .55);
+    for (const a of [armL, armR]) part(new T.BoxGeometry(.1, .09, .1), skinM, 0, -.58, 0, a);
+    char.bag = part(new T.BoxGeometry(.34, .34, .34), std({ color: 0x19a7e0, roughness: .5 }), .3, .98, -.2); char.bag.visible = false;
+  })();
+
+  /* ---------- kolize chůze: domy, auta, stromy, budovy ---------- */
+  const AABB = [[...at(-3.7, 33.5), 8.4, 5.6], [...at(-30.5, 30), 4.7, 3.1]];
+  function collideFoot() {
+    const R = .4;
+    const circle = (cx, cz, r) => { const dx = fs.x - cx, dz = fs.z - cz, d2 = dx * dx + dz * dz, rr = r + R; if (d2 < rr * rr) { const d = Math.sqrt(d2) || .01; fs.x = cx + dx / d * rr; fs.z = cz + dz / d * rr; } };
+    for (const h of houseList) {
+      const dx = fs.x - h.x, dz = fs.z - h.z; if (dx * dx + dz * dz > h.r2) continue;
+      const c = Math.cos(h.f), s = Math.sin(h.f); let lx = dx * c - dz * s, lz = dx * s + dz * c; const hw = h.hw + R, hd = h.hd + R, ox = lx - h.cx;
+      if (Math.abs(ox) < hw && Math.abs(lz) < hd) { if (hw - Math.abs(ox) < hd - Math.abs(lz)) lx = h.cx + (ox < 0 ? -hw : hw); else lz = lz < 0 ? -hd : hd; fs.x = h.x + lx * c + lz * s; fs.z = h.z - lx * s + lz * c; }
+    }
+    for (const b of AABB) { const dx = fs.x - b[0], dz = fs.z - b[1], hw = b[2] + R, hd = b[3] + R; if (Math.abs(dx) < hw && Math.abs(dz) < hd) { if (hw - Math.abs(dx) < hd - Math.abs(dz)) fs.x = b[0] + (dx < 0 ? -hw : hw); else fs.z = b[1] + (dz < 0 ? -hd : hd); } }
+    for (const c of circ(st.x, st.z, st.psi)) circle(c[0], c[1], 1.05);
+    for (const p of parked) for (const c of p.circ) circle(c[0], c[1], 1.05);
+    for (const n of npcs) if (n.on) for (const c of circ(n.x, n.z, n.psi)) circle(c[0], c[1], 1.05);
+    for (const t of treePos) { if (Math.abs(fs.x - t[0]) < 3 && Math.abs(fs.z - t[1]) < 3) circle(t[0], t[1], t[2]); }
+    fs.x = clamp(fs.x, -240, 770); fs.z = clamp(fs.z, -1690, ZB + 90);
+  }
+
+  /* ---------- zvuk (WebAudio, bez souborů): motor, vítr, déšť, kroky, blinkr ---------- */
+  const AU = { ctx: null, mute: false };
+  function audioInit() {
+    if (AU.ctx) { if (AU.ctx.state === 'suspended') AU.ctx.resume(); return; }
+    try {
+      const Cx = window.AudioContext || window.webkitAudioContext; if (!Cx) return; const c = AU.ctx = new Cx();
+      const master = AU.master = c.createGain(); master.gain.value = .5; master.connect(c.destination);
+      const o1 = c.createOscillator(), o2 = c.createOscillator(), lp = c.createBiquadFilter(), eg = c.createGain();
+      o1.type = 'sawtooth'; o2.type = 'square'; lp.type = 'lowpass'; lp.frequency.value = 380; eg.gain.value = 0;
+      o1.connect(lp); o2.connect(lp); lp.connect(eg); eg.connect(master); o1.start(); o2.start(); Object.assign(AU, { o1, o2, lp, eg });
+      const nb = c.createBuffer(1, c.sampleRate * 2, c.sampleRate), d = nb.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; AU.nb = nb;
+      const mkN = (type, f, q) => { const s = c.createBufferSource(); s.buffer = nb; s.loop = true; const fl = c.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q; const g = c.createGain(); g.gain.value = 0; s.connect(fl); fl.connect(g); g.connect(master); s.start(); return g; };
+      AU.wind = mkN('bandpass', 500, .4); AU.rain = mkN('highpass', 2500, .5);
+    } catch (e) { AU.ctx = null; }
+  }
+  function burst(freq, dur, vol, type = 'lowpass') {
+    if (!AU.ctx || AU.mute) return; const c = AU.ctx, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), t = c.currentTime;
+    s.buffer = AU.nb; f.type = type; f.frequency.value = freq; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur); s.connect(f); f.connect(g); g.connect(AU.master); s.start(t, Math.random() * 1.5, dur + .05);
+  }
+  function tone(f1, f2, dur, vol) {
+    if (!AU.ctx || AU.mute) return; const c = AU.ctx, o = c.createOscillator(), g = c.createGain(), t = c.currentTime;
+    o.type = 'sine'; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur * .6); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur); o.connect(g); g.connect(AU.master); o.start(t); o.stop(t + dur + .05);
+  }
+  const sfx = { tick: () => burst(2400, .05, .3, 'bandpass'), step: () => burst(240, .09, .45), bump: () => burst(170, .3, 1), door: () => burst(320, .14, .8), beep: () => tone(660, 990, .2, .18), cash: () => { tone(880, 1320, .22, .2); setTimeout(() => tone(1320, 1760, .25, .16), 140); }, fail: () => tone(440, 180, .4, .2) };
+  function audioUpdate() {
+    if (!AU.ctx) return; const t = AU.ctx.currentTime, drv = st.mode === 'drive', sp = Math.abs(st.v), gas = drv && keys.gas ? 1 : 0, f = 34 + sp * 2.6 + gas * 10;
+    AU.master.gain.value = AU.mute ? 0 : .5;
+    AU.o1.frequency.setTargetAtTime(f, t, .08); AU.o2.frequency.setTargetAtTime(f * (1.005 + (st.rust ? .03 : 0)), t, .08);
+    AU.lp.frequency.setTargetAtTime(260 + sp * 22 + gas * 160, t, .1); AU.eg.gain.setTargetAtTime(drv ? .05 + gas * .05 + sp * .0015 : 0, t, .15);
+    AU.wind.gain.setTargetAtTime(drv ? Math.min(.12, sp * .004) : 0, t, .2); AU.rain.gain.setTargetAtTime(mood === 'rain' ? .09 : 0, t, .5);
+  }
+
+  /* ---------- déšť a mokrá silnice ---------- */
+  const RN = 2600, rainG = new T.BufferGeometry(), rp = new Float32Array(RN * 6), rbase = new Float32Array(RN * 3);
+  for (let i = 0; i < RN; i++) { rbase[i * 3] = (Math.random() - .5) * 44; rbase[i * 3 + 1] = Math.random() * 26; rbase[i * 3 + 2] = (Math.random() - .5) * 44; }
+  rainG.setAttribute('position', new T.BufferAttribute(rp, 3));
+  const rainL = new T.LineSegments(rainG, new T.LineBasicMaterial({ color: 0xaab6c4, transparent: true, opacity: .5, fog: false, depthWrite: false })); rainL.frustumCulled = false; rainL.visible = false; scene.add(rainL);
+  function rainUpdate(dt) {
+    if (mood !== 'rain') { rainL.visible = false; return; } rainL.visible = true; rainL.position.set(camera.position.x, camera.position.y - 6, camera.position.z);
+    for (let i = 0; i < RN; i++) {
+      let y = rbase[i * 3 + 1] - 30 * dt; if (y < 0) y += 26; rbase[i * 3 + 1] = y; const x = rbase[i * 3], z = rbase[i * 3 + 2], o = i * 6;
+      rp[o] = x; rp[o + 1] = y; rp[o + 2] = z; rp[o + 3] = x - .05; rp[o + 4] = y + .8; rp[o + 5] = z;
+    }
+    rainG.attributes.position.needsUpdate = true;
+  }
+  function applyWeather() { const r = mood === 'rain'; roadMats.forEach(m => { m.roughness = r ? .28 : .93; m.envMap = r && envTex ? envTex : null; m.envMapIntensity = .9; m.needsUpdate = true; }); }
+
+  /* ---------- rekvizity světa: balíky slámy, autobusová zastávka, značky ---------- */
+  { const hb = new T.InstancedMesh(new T.CylinderGeometry(.85, .85, 1.25, 14).rotateZ(Math.PI / 2), std({ color: 0xd2b560, roughness: 1 }), 40); let k = 0;
+    for (let i = 0; i < 400 && k < 40; i++) { const x = 30 + rnd() * 480, z = ZB + 24 + rnd() * 60; dm.position.set(x, H(x, z) + .85, z); dm.rotation.set(0, rnd() * 3, 0); dm.scale.setScalar(.9 + rnd() * .2); dm.updateMatrix(); hb.setMatrixAt(k++, dm.matrix); treePos.push([x, z, 1.1]); }
+    hb.count = k; hb.castShadow = true; hb.frustumCulled = false; scene.add(hb); }
+  { const p = pathAt(S0 + 100), x = p.x - p.tz * 7, z = p.z + p.tx * 7, g = new T.Group(); g.position.set(x, H(x, z), z); g.rotation.y = Math.atan2(p.x - x, p.z - z);
+    const metal = std({ color: 0x4d5a66, metalness: .6, roughness: .5 }), wood = std({ color: 0x8a6a46, roughness: .9 }), gl = new T.MeshStandardMaterial({ color: 0x9bb8c9, transparent: true, opacity: .3, roughness: .1 });
+    const add = (g0, m, a, b, c) => { const o = new T.Mesh(g0, m); o.position.set(a, b, c); o.castShadow = true; g.add(o); return o; };
+    for (const sx of [-1.6, 1.6]) for (const sz of [-.6, .6]) add(new T.BoxGeometry(.1, 2.4, .1), metal, sx, 1.2, sz);
+    add(new T.BoxGeometry(3.6, .12, 1.7), metal, 0, 2.45, 0); add(new T.BoxGeometry(3.2, 1.8, .04), gl, 0, 1.4, -.6); add(new T.BoxGeometry(2.6, .1, .45), wood, 0, .55, -.3); add(new T.BoxGeometry(2.6, .45, .08), wood, 0, .85, -.52);
+    scene.add(g); treePos.push([x, z, 1.4]); }
+  { const p = pathAt(S0 + 20); signPost(label(['50'], 256, 256, '#f4f4f4', '#d40000', 150), p.x + p.tz * 5.5, p.z - p.tx * 5.5, Math.atan2(-p.tx, -p.tz), .9, .9, 2.2); }
+  { const p = pathAt(LA - 300); signPost(label(['POZOR', 'zvěř'], 256, 256, '#f4f4f4', '#d40000', 70), p.x + p.tz * 5.5, p.z - p.tx * 5.5, Math.atan2(-p.tx, -p.tz), .9, .9, 2.2); }
+
+  /* ---------- zakázky: Wolt a opravy kotlů ---------- */
+  const marker = new T.Group(); marker.visible = false; scene.add(marker);
+  const markM = new T.MeshBasicMaterial({ color: 0xffd21f, transparent: true, opacity: .32, depthWrite: false, side: T.DoubleSide, fog: false });
+  marker.add(new T.Mesh(new T.CylinderGeometry(1.3, 1.3, 26, 24, 1, true).translate(0, 13, 0), markM), new T.Mesh(new T.RingGeometry(1.35, 2, 32).rotateX(-Math.PI / 2).translate(0, .15, 0), markM));
+  const NAMES = ['paní Nováková', 'pan Dvořák', 'paní Svobodová', 'pan Černý', 'paní Procházková', 'pan Kolář', 'paní Králová', 'pan Veselý'], WHAT = ['kotel zase klepe', 'netopí radiátor', 'teče záchod', 'nesvítí v obýváku', 'jistič padá', 'hučí nádržka'], FOOD = ['svíčkovou', 'smažák', 'guláš', 'řízek', 'pizzu'];
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  function newJob() {
+    const ox = st.mode === 'foot' ? fs.x : st.x, oz = st.mode === 'foot' ? fs.z : st.z; let h = pick(houseList);
+    for (let k = 0; k < 30; k++) { h = pick(houseList); if (Math.hypot(h.door[0] - ox, h.door[1] - oz) > 120) break; }
+    const type = Math.random() < .6 ? 'wolt' : 'repair', hyp = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const dist = type === 'wolt' ? hyp([ox, oz], PICK) + hyp(PICK, h.door) : hyp([ox, oz], h.door), time = 50 + dist * 1.3 / 11;
+    JOB.cur = { type, stage: type === 'wolt' ? 'pickup' : 'go', door: h.door, target: type === 'wolt' ? PICK : h.door, time, total: time, reward: type === 'wolt' ? Math.round(120 + dist * .12) : Math.round(300 + dist * .05), name: pick(NAMES), what: pick(WHAT), item: pick(FOOD), num: h.num, hold: 0 };
+    tip(type === 'wolt' ? '📞 Nová objednávka z Woltu!' : '📞 Volá zákazník: ' + JOB.cur.what + '!', 3.5); sfx.beep();
+  }
+  function completeJob(j) {
+    const bonus = Math.round(clamp(j.time / j.total, 0, 1) * (j.type === 'wolt' ? 80 : 120)), total = j.reward + bonus;
+    st.money += total; st.hasBag = false; JOB.cur = null; JOB.next = 4; marker.visible = false; sfx.cash();
+    tip(`+${total} Kč (spropitné ${bonus} Kč)`, 4);
+    try { localStorage.setItem('kotlikBest', Math.max(+localStorage.getItem('kotlikBest') || 0, st.money)); } catch (e) { }
+  }
+  function refuel() {
+    const need = 100 - st.fuel; if (need < 1) return; const add = Math.min(need, Math.floor(st.money / 1.1));
+    if (add < 1) { tip('Nemáš na naftu!', 2.5); sfx.fail(); return; }
+    st.fuel += add; st.money -= Math.ceil(add * 1.1); st.rust = false; tip(`Natankováno +${Math.round(add)} %, -${Math.ceil(add * 1.1)} Kč`, 3); sfx.cash();
+  }
+  function finishShift() {
+    let best = 0; try { best = Math.max(+localStorage.getItem('kotlikBest') || 0, st.money); localStorage.setItem('kotlikBest', best); } catch (e) { }
+    st.mode = 'over'; st.v = 0; marker.visible = false; say('Konec směny', `Vyděláno ${st.money} Kč.<br>Tvůj rekord: ${best} Kč.`, 'Další směna');
+  }
+  function jobTick(dt) {
+    st.shift -= dt; if (st.shift <= 0) { finishShift(); return; }
+    const foot = st.mode === 'foot', px = foot ? fs.x : st.x, pz = foot ? fs.z : st.z;
+    if (act.fuel) { act.fuel = 0; if (nearPump(px, pz)) refuel(); }
+    const j = JOB.cur;
+    if (!j) { JOB.next -= dt; if (JOB.next <= 0) newJob(); marker.visible = false; return; }
+    j.time -= dt;
+    if (j.time <= 0) { st.money = Math.max(0, st.money - 40); st.hasBag = false; JOB.cur = null; JOB.next = 5; marker.visible = false; tip('Zákazník to vzdal! -40 Kč', 4); sfx.fail(); return; }
+    markM.color.setHex(j.stage === 'pickup' ? 0x39a7ff : 0xffd21f); marker.position.set(j.target[0], ground(j.target[0], j.target[1]), j.target[1]); marker.visible = true;
+    if (foot) {
+      if (Math.hypot(fs.x - j.target[0], fs.z - j.target[1]) < 2.3) {
+        if (j.stage === 'pickup') { st.hasBag = true; j.stage = 'deliver'; j.target = j.door; tip('Jídlo naloženo! Odvez ho zákazníkovi.', 4); sfx.beep(); }
+        else if (j.type === 'wolt') completeJob(j);
+        else { j.hold += dt; if (j.hold >= 5) completeJob(j); }
+      } else if (j.hold > 0) j.hold = Math.max(0, j.hold - dt * 2);
+    }
+  }
+
+  /* ---------- vystoupit / nastoupit, chůze ---------- */
+  function exitCar() {
+    P.model.localToWorld(tmpV.set(0, 0, -1.8)); fs.x = tmpV.x; fs.z = tmpV.z; fs.y = ground(fs.x, fs.z); fs.yaw = st.psi; fs.camYaw = st.psi; fs.phase = 0;
+    st.mode = 'foot'; st.v = 0; st.steer = 0; st.blink = false; keys.gas = keys.brake = keys.left = keys.right = 0; sfx.door();
+  }
+  function enterCar() { st.mode = 'drive'; st.v = 0; char.visible = false; sfx.door(); }
+  function footUpdate(dt) {
+    let ix = (keys.right ? 1 : 0) - (keys.left ? 1 : 0) + joy.x, iz = (keys.gas ? 1 : 0) - (keys.brake ? 1 : 0) + joy.y; const mag = Math.min(1, Math.hypot(ix, iz));
+    if (mag > 0) { const l = Math.hypot(ix, iz); ix /= l; iz /= l; }
+    fs.camYaw += ((keys.camL ? 1 : 0) - (keys.camR ? 1 : 0)) * dt * 2.2;
+    const cy = fs.camYaw, Fx = -Math.sin(cy), Fz = -Math.cos(cy), Rx = Math.cos(cy), Rz = -Math.sin(cy), run = keys.run || (joy.on && mag > .85), speed = mag * (run ? 5.2 : 2.6);
+    const vx = (Fx * iz + Rx * ix) * speed, vz = (Fz * iz + Rz * ix) * speed; fs.x += vx * dt; fs.z += vz * dt;
+    if (mag > .05) { fs.yaw += wrapA(Math.atan2(-vx, -vz) - fs.yaw) * Math.min(1, dt * 10); fs.phase += speed * dt * 2.3; }
+    collideFoot(); fs.y = lerp(fs.y, ground(fs.x, fs.z), Math.min(1, dt * 14)); fs.moving = mag > .05 ? speed : 0;
+    const sn = Math.floor(fs.phase / Math.PI); if (sn !== fs.stepN) { fs.stepN = sn; if (fs.moving) sfx.step(); }
+  }
+  function charUpdate() {
+    P.woltBox.visible = skin === 'wolt' || st.hasBag; char.visible = st.mode === 'foot'; if (!char.visible) return;
+    char.position.set(fs.x, fs.y, fs.z); char.rotation.y = fs.yaw; char.bag.visible = st.hasBag;
+    const sw = Math.sin(fs.phase) * (fs.moving > 3 ? .95 : .6) * Math.min(1, fs.moving / 2); legL.rotation.x = sw; legR.rotation.x = -sw; armL.rotation.x = -sw * .8; armR.rotation.x = st.hasBag ? -.9 : sw * .8;
+  }
+  function computeHint(dt) {
+    let h = '';
+    if (st.mode === 'foot') {
+      const j = JOB.cur; h = 'WASD chůze · táhni myší = kamera · Shift běh';
+      if (Math.hypot(fs.x - st.x, fs.z - st.z) < 3.8) h = 'E – nastoupit do Oktávky';
+      if (gmode === 'job' && nearPump(fs.x, fs.z) && st.fuel < 98) h = `F – natankovat (${Math.ceil((100 - st.fuel) * 1.1)} Kč)`;
+      if (j && j.type === 'repair' && j.hold > 0) h = `Opravuju… ještě ${Math.ceil(5 - j.hold)} s`;
+    } else if (st.mode === 'drive') {
+      st.stopT = Math.abs(st.v) < 1.2 ? (st.stopT || 0) + dt : 0;
+      if (st.stopT > 1.2) h = gmode === 'job' && nearPump(st.x, st.z) && st.fuel < 98 ? `F – natankovat (${Math.ceil((100 - st.fuel) * 1.1)} Kč) · E – vystoupit` : 'E – vystoupit';
+    }
+    st.hint = h;
+  }
+
+  /* ---------- panel zakázek a šipka ---------- */
+  const jp = document.createElement('div'); jp.id = 'g-job';
+  jp.innerHTML = '<div class="gj-top"><b id="gj-money">0 Kč</b><span id="gj-shift"></span></div><div id="gj-title"></div><div class="gj-row"><span id="gj-arr">➤</span><span id="gj-dist"></span><span id="gj-time"></span></div><div class="gj-bar"><i id="gj-bar"></i></div>';
+  cv.parentNode.appendChild(jp);
+  const gjM = $('gj-money'), gjS = $('gj-shift'), gjT = $('gj-title'), gjA = $('gj-arr'), gjD = $('gj-dist'), gjTm = $('gj-time'), gjB = $('gj-bar');
+  function hudJob() {
+    const on = gmode === 'job' && (st.mode === 'drive' || st.mode === 'foot'); jp.style.display = on ? 'block' : 'none'; if (!on) return;
+    gjM.textContent = st.money + ' Kč'; const sh = Math.max(0, Math.ceil(st.shift)); gjS.textContent = '⏱ směna ' + Math.floor(sh / 60) + ':' + String(sh % 60).padStart(2, '0');
+    const j = JOB.cur; if (!j) { gjT.textContent = 'Čekám na další zakázku…'; gjA.style.visibility = 'hidden'; gjD.textContent = ''; gjTm.textContent = ''; gjB.style.width = '0'; return; }
+    gjT.textContent = j.type === 'wolt' ? (j.stage === 'pickup' ? '🍔 Vyzvedni jídlo v KM Prona' : `🍔 Doruč ${j.item}: ${j.name}, č.p. ${j.num}`) : `🔧 ${j.name}: ${j.what} (č.p. ${j.num})`;
+    const foot = st.mode === 'foot', px = foot ? fs.x : st.x, pz = foot ? fs.z : st.z, dx = j.target[0] - px, dz = j.target[1] - pz, rel = wrapA(Math.atan2(-dx, -dz) - (foot ? fs.camYaw : st.psi));
+    gjA.style.visibility = 'visible'; gjA.style.transform = `rotate(${-rel}rad)`; gjD.textContent = Math.round(Math.hypot(dx, dz)) + ' m'; gjTm.textContent = Math.ceil(j.time) + ' s'; gjB.style.width = clamp(j.time / j.total, 0, 1) * 100 + '%'; gjB.style.background = j.time / j.total < .25 ? '#e8574a' : '#8fe36d';
+  }
+
+  /* ---------- dotykové ovládání (mobil): volant + pedály, na chůzi joystick ---------- */
+  const touchEl = document.createElement('div'); touchEl.id = 'g-touch';
+  touchEl.innerHTML = `<div class="gt gt-drive gt-L"><button data-k="left">◀</button><button data-k="right">▶</button></div>
+<div class="gt gt-drive gt-R"><button data-k="brake">Brzda</button><button class="big" data-k="gas">Plyn</button></div>
+<div class="gt gt-drive gt-M"><button data-a="tap">⬅ Blinkr</button><button data-a="cam">Kamera</button><button data-a="exit">Vystoupit</button><button data-a="fuel">Tankovat</button></div>
+<div class="gt gt-foot gt-L"><div id="gt-joy"><i></i></div></div>
+<div class="gt gt-foot gt-R"><button data-k="run">Běh</button><button data-a="fuel">Tankovat</button><button class="big" data-a="exit">Nastoupit</button></div>`;
+  cv.parentNode.appendChild(touchEl);
+  let touchOn = !!coarse;
+  function touchLayout() {
+    document.querySelectorAll('.g-pad').forEach(e => e.style.display = 'none');
+    const m = $('g-map'), f = $('g-fs'); if (m) { m.style.bottom = 'auto'; m.style.top = '128px'; } if (f) { f.style.left = 'auto'; f.style.right = '12px'; f.style.bottom = 'auto'; f.style.top = '78px'; }
+  }
+  if (touchOn) touchLayout();
+  addEventListener('touchstart', () => { if (!touchOn) { touchOn = true; touchLayout(); } }, { passive: true, once: true });
+  function touchSync() { touchEl.dataset.m = st.mode; touchEl.classList.toggle('on', touchOn && (st.mode === 'drive' || st.mode === 'foot')); }
+  touchEl.addEventListener('pointerdown', e => {
+    const b = e.target.closest && e.target.closest('button'); if (!b) return; e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (x) { } b.classList.add('dn'); audioInit();
+    if (b.dataset.k) keys[b.dataset.k] = 1; else { const a = b.dataset.a; if (a === 'tap') keys.tap = 1; else if (a === 'cam') camMode = 1 - camMode; else if (a === 'exit') act.exit = 1; else if (a === 'fuel') act.fuel = 1; }
+  });
+  const relBtn = e => { const b = e.target.closest && e.target.closest('button'); if (!b) return; b.classList.remove('dn'); if (b.dataset.k) keys[b.dataset.k] = 0; };
+  touchEl.addEventListener('pointerup', relBtn); touchEl.addEventListener('pointercancel', relBtn);
+  { const joyEl = $('gt-joy'), knob = joyEl.firstElementChild; let jid = null;
+    const mv = e => { const r = joyEl.getBoundingClientRect(), R = r.width / 2, dx = e.clientX - (r.left + R), dy = e.clientY - (r.top + R), m = Math.min(1, Math.hypot(dx, dy) / R * 1.1), a = Math.atan2(dy, dx); joy.x = Math.cos(a) * m; joy.y = -Math.sin(a) * m; joy.on = true; knob.style.transform = `translate(${Math.cos(a) * m * R * .6}px,${Math.sin(a) * m * R * .6}px)`; };
+    joyEl.addEventListener('pointerdown', e => { e.preventDefault(); jid = e.pointerId; joyEl.setPointerCapture(jid); mv(e); });
+    joyEl.addEventListener('pointermove', e => { if (e.pointerId === jid) mv(e); });
+    const end = e => { if (e.pointerId === jid) { jid = null; joy.x = joy.y = 0; joy.on = false; knob.style.transform = ''; } };
+    joyEl.addEventListener('pointerup', end); joyEl.addEventListener('pointercancel', end); }
+  { let drag = null;   // táhnutí po scéně otáčí kamerou při chůzi (myš i prst)
+    cv.addEventListener('pointerdown', e => { if (st.mode === 'foot') { drag = { id: e.pointerId, x: e.clientX }; try { cv.setPointerCapture(e.pointerId); } catch (x) { } } });
+    cv.addEventListener('pointermove', e => { if (drag && e.pointerId === drag.id) { fs.camYaw -= (e.clientX - drag.x) * .006 * (RES[resKey][0] / cv.clientWidth > 1.5 ? 1.4 : 1); drag.x = e.clientX; } });
+    const up = e => { if (drag && e.pointerId === drag.id) drag = null; }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); }
+
+  /* ---------- nabídka: režim hry a počasí Déšť (přidá se do úvodní obrazovky) ---------- */
+  { const start = $('g-start'), row = document.createElement('div'); row.className = 'g-optrow';
+    row.innerHTML = '<span>Režim</span><div class="g-skins g-gm"><button data-gm="story">Cesta do KM Prona</button><button data-gm="job">Rozvoz a zakázky</button></div>'; start.parentNode.insertBefore(row, start);
+    const mo = document.querySelector('.g-mo'); if (mo && !mo.querySelector('[data-mood=rain]')) { const b = document.createElement('button'); b.dataset.mood = 'rain'; b.textContent = 'Déšť'; mo.appendChild(b); }
+    const tx = $('g-text'); if (tx) tx.innerHTML = 'Jeď z Vrbčan na státovku a do KM Prona, nebo si zvol <b>Rozvoz a zakázky</b>: vozíš jídlo a opravuješ kotle.<br>W plyn, S brzda, A/D zatáčení, mezerník blinkr, C kamera, <b>E vystoupit / nastoupit</b>, F tankovat, Shift běh. Na mobilu máš tlačítka přímo ve hře.'; }
+  applyWeather();
+
   function update(dt) {
     st.t += dt; skyU.time.value = st.t; windU.value = st.t; if (st.tipT > 0) st.tipT -= dt; if (st.bumpT > 0) st.bumpT -= dt;
+    if (act.exit) { act.exit = 0; if (st.mode === 'drive' && Math.abs(st.v) < 1.6) exitCar(); else if (st.mode === 'foot' && Math.hypot(fs.x - st.x, fs.z - st.z) < 3.8) enterCar(); }
+    if (gmode === 'job' && (st.mode === 'drive' || st.mode === 'foot')) jobTick(dt); else act.fuel = 0;
+    if (gmode === 'job' && (st.mode === 'drive' || st.mode === 'foot')) { st.s = nearestS(st.x, st.z); st.B = st.x > 20 && Math.abs(st.z - ZB) < 14; }
     const fx = -Math.sin(st.psi), fz = -Math.cos(st.psi);
     const slope = (ground(st.x + fx * 2.3, st.z + fz * 2.3) - ground(st.x - fx * 2.3, st.z - fz * 2.3)) / 4.6;
     if (st.mode === 'drive') {
@@ -842,6 +1118,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
       st.delta = st.steer * .5 / (1 + Math.abs(st.v) / 9);
       st.psi += st.v * Math.tan(st.delta) / 2.5 * dt; st.x += fx * st.v * dt; st.z += fz * st.v * dt; st.wheel += st.v * dt / .32;
       if (gas && Math.random() < dt * 14) puff(false); else if (st.rust && st.v > .5 && Math.random() < dt * 8) puff(true);
+      if (gmode === 'story') {
       if (!st.B) {
         st.s = nearestS(st.x, st.z);
         if (!st.sig && st.s > LA - 60) { st.sig = true; if (st.blink) tip('Blinkr zapnutý, výborně.', 2.5); else { st.penalty += 5; tip('Bez blinkru! +5 s trestných.', 3); } }
@@ -855,8 +1132,11 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
         if (!st.wrong && st.x < SX - 20 && distPath(st.x, st.z, slips[1]) < 3.4 && fz < -.4) { st.wrong = true; st.penalty += 5; tip('To je výjezd! Vjezd je z východní strany. +5 s.', 3.5); }
       }
       if ((dRoad(st.x, st.z) > 45 && dStat(st.x, st.z) > 3) || st.z > ZB + 90) end('Sjel jsi z cesty', 'Oktávka ráda jezdí po silnici. Zkus to znovu a drž se asfaltu.');
+      } else if (st.x < -240 || st.x > 770 || st.z < -1690 || st.z > ZB + 90) { st.x = clamp(st.x, -240, 770); st.z = clamp(st.z, -1690, ZB + 90); st.v *= .5; }
       const me = circ(st.x, st.z, st.psi);
-      for (const p of parked) { const h = hit(me, p.circ); if (h) { const l = Math.hypot(h[0], h[1]) || 1, push = 1.95 - l; st.x += h[0] / l * push; st.z += h[1] / l * push; st.v = 0; if (st.bumpT <= 0) { st.penalty += 3; st.bumpT = 1.5; tip('Šrám o zaparkované auto! +3 s.', 2.5); } } }
+      for (const p of parked) { const h = hit(me, p.circ); if (h) { const l = Math.hypot(h[0], h[1]) || 1, push = 1.95 - l; st.x += h[0] / l * push; st.z += h[1] / l * push; st.v = 0; if (st.bumpT <= 0) { st.bumpT = 1.5; sfx.bump(); if (gmode === 'job') { st.money = Math.max(0, st.money - 15); tip('Šrám o auto! -15 Kč', 2.5); } else { st.penalty += 3; tip('Šrám o zaparkované auto! +3 s.', 2.5); } } } }
+    } else if (st.mode === 'foot') {
+      footUpdate(dt);
     } else if (st.mode === 'sleep') {
       st.sleep = Math.min(1, st.sleep + dt / 4); st.sleepT += dt; st.v = 0; setNight(sm(0, 1, st.sleep));
       if (photoOK) { sleepBox.style.display = ''; sleepBox.classList.toggle('on', st.sleep > .4); }
@@ -867,7 +1147,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
       }
     }
     // provoz
-    if (st.mode === 'drive' || st.mode === 'sleep') {
+    if (st.mode === 'drive' || st.mode === 'sleep' || st.mode === 'foot') {
       st.tA -= dt; st.tB -= dt;
       if (st.tA <= 0) { st.tA = 5 + Math.random() * 6; if (!st.B && st.s < LA - 40) spawn('A'); }
       if (st.tB <= 0) { st.tB = 3.5 + Math.random() * 4; if (st.s > LA - 260 || st.B) spawn('B'); }
@@ -878,7 +1158,10 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
       else { n.x -= n.v * dt; n.z = ZB - laneOff(n.x); }
       pose(n.c, n.x, n.z, n.psi); n.c.wheels.forEach(w => w.g.rotation.z = -n.wh);
       if ((n.lane === 'A' && n.s < Math.max(25, st.s - 90)) || (n.lane === 'B' && n.x < (st.B ? st.x - 90 : -70))) { n.on = false; n.c.car.visible = false; continue; }
-      if (st.mode === 'drive' && hit(circ(st.x, st.z, st.psi), circ(n.x, n.z, n.psi))) end('Bouračka!', 'Do cesty ti vjelo protijedoucí auto. Před odbočením vlevo dej přednost a drž se v pruhu.');
+      if (st.mode === 'drive' && hit(circ(st.x, st.z, st.psi), circ(n.x, n.z, n.psi))) {
+        if (gmode === 'story') end('Bouračka!', 'Do cesty ti vjelo protijedoucí auto. Před odbočením vlevo dej přednost a drž se v pruhu.');
+        else { st.money = Math.max(0, st.money - 40); n.on = false; n.c.car.visible = false; st.v = -Math.abs(st.v) * .3; tip('Bouračka! -40 Kč', 3); sfx.bump(); }
+      }
     }
     for (const s of puffs) if (s.userData.life > 0) { s.userData.life -= dt * .6; s.position.y += s.userData.vy * dt; s.scale.addScalar(dt * 1.6); s.material.opacity = Math.max(0, s.userData.life) * .5; }
     // hráčovo auto
@@ -887,9 +1170,9 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     rig.position.y = bob; rig.rotation.z = -st.steer * st.v * .0035;
     wheels.forEach(w => { w.g.rotation.z = -st.wheel; w.g.rotation.y = w.front ? st.delta : 0; });
     tail.emissiveIntensity = keys.brake && st.v > .5 ? 2.6 : .35;
-    const on = st.blink && Math.floor(st.t * 3) % 2 === 0; st.blinkOn = on;
+    const on = st.blink && Math.floor(st.t * 3) % 2 === 0; st.blinkOn = on; if (on !== st.blinkPrev) { st.blinkPrev = on; if (st.blink) sfx.tick(); }
     indL.emissiveIntensity = indR.emissiveIntensity = on ? 3 : 0;
-    const hon = (mood === 'fog' || nightV > .25) ? 1 : 0; hlights.forEach(l => l.intensity = hon * (mood === 'fog' ? 5 : 7));
+    const hon = (mood === 'fog' || mood === 'rain' || nightV > .25) ? 1 : 0; hlights.forEach(l => l.intensity = hon * (mood === 'fog' || mood === 'rain' ? 5 : 7));
     // při spaní se sundá střecha, sklo zprůhlední a uvnitř je vidět spícího Kotlika
     const sl = st.mode === 'sleep' && st.sleep > .05;
     if (sl !== lastSl) { lastSl = sl; P.sleepSet.visible = sl; P.cabinM.visible = !sl; P.gm.transparent = sl; P.gm.depthWrite = !sl; P.gm.needsUpdate = true; }
@@ -909,6 +1192,10 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     else if (st.mode === 'sleep') {   // pomalý průjezd kamery vlevo vpředu před autem: obličej spícího Kotlika
       const sw = Math.sin(st.t * .2); P.model.localToWorld(want.set(2.3 + sw * .35, 1.7, -2.4 + sw * .35)); P.model.localToWorld(tgt.set(-.05, 1.22, -.45));
     }
+    else if (st.mode === 'foot') {
+      const cyw = fs.camYaw, dd = 4.3, ffx = -Math.sin(cyw), ffz = -Math.cos(cyw);
+      want.set(fs.x - ffx * dd * .95, fs.y + 1.6 + dd * .3, fs.z - ffz * dd * .95); want.y = Math.max(want.y, ground(want.x, want.z) + .8); tgt.set(fs.x + ffx * 2, fs.y + 1.45, fs.z + ffz * 2); kk = 1 - Math.exp(-dt * 10);
+    }
     else if (camMode === 1 && st.mode === 'drive') { P.model.localToWorld(want.set(1.15, 1.2, 0)); tgt.set(want.x + f.x * 25, want.y + f.y - .6 + car.rotation.x * 25, want.z + f.z * 25); kk = 1; }
     else {
       const d = 7.2 + Math.max(0, st.v) * .05; want.set(st.x - f.x * d, cy + 3 + st.v * .02, st.z - f.z * d); tgt.set(st.x + f.x * 12, cy + 1.4, st.z + f.z * 12);
@@ -920,7 +1207,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     sun.target.position.copy(car.position); sun.position.copy(car.position).addScaledVector(SUN, 90);
     moonL.position.copy(car.position).add(skyU.moon.value.clone().multiplyScalar(90)); moonL.target.position.copy(car.position); moonL.target.updateMatrixWorld();
     sky.position.copy(camera.position);
-    hud(); if (++frame % 3 === 0) drawMap();
+    computeHint(dt); charUpdate(); audioUpdate(); rainUpdate(dt); hud(); if (++frame % 3 === 0) drawMap();
   }
 
   /* ---------- HUD a minimapa ---------- */
@@ -928,12 +1215,15 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   const mm = $('g-map'), mc = mm && mm.getContext && mm.getContext('2d'), MS = .34;
   function drawMap() {   // mapa se otáčí podle auta: tvůj směr jízdy je vždy nahoru
     if (!mc) return; mc.save(); mc.clearRect(0, 0, 160, 180); mc.fillStyle = 'rgba(16,18,20,.8)'; mc.fillRect(0, 0, 160, 180); mc.beginPath(); mc.rect(0, 0, 160, 180); mc.clip();
-    mc.translate(80, 128); mc.rotate(st.psi); mc.scale(MS, MS); mc.translate(-st.x, -st.z);
+    const fo = st.mode === 'foot', mx = fo ? fs.x : st.x, mz = fo ? fs.z : st.z, my = fo ? fs.camYaw : st.psi;
+    mc.translate(80, 128); mc.rotate(my); mc.scale(MS, MS); mc.translate(-mx, -mz);
     mc.lineJoin = 'round'; mc.lineWidth = 9; mc.strokeStyle = '#8c9298';
     mc.beginPath(); pathA.forEach((p, i) => i ? mc.lineTo(p[0], p[2]) : mc.moveTo(p[0], p[2])); mc.stroke();
     mc.beginPath(); mc.moveTo(-60, ZB); mc.lineTo(520, ZB); mc.moveTo(0, ZB); mc.lineTo(-12, ZB + 75); mc.stroke();
     mc.fillStyle = '#3d6fb8'; mc.fillRect(SX - 58, ZB - 48, 110, 31); mc.fillStyle = '#6ff09a'; mc.fillRect(BX - 5, BZ - 5, 10, 10);
     mc.fillStyle = '#e8574a'; npcs.forEach(n => { if (n.on) mc.fillRect(n.x - 4, n.z - 4, 8, 8); });
+    if (JOB.cur) { mc.fillStyle = '#ffd21f'; mc.beginPath(); mc.arc(JOB.cur.target[0], JOB.cur.target[1], 14, 0, 7); mc.fill(); }
+    if (fo) { mc.fillStyle = '#6fd0ff'; mc.fillRect(st.x - 5, st.z - 5, 10, 10); }
     mc.restore();
     mc.fillStyle = '#ffd21f'; mc.beginPath(); mc.moveTo(80, 118); mc.lineTo(86, 135); mc.lineTo(74, 135); mc.closePath(); mc.fill();
   }
@@ -950,18 +1240,28 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
       else if (st.B && st.x > SX - 190 && st.x < SX + 80 && st.z > ZB - 8) s = 'KM Prona vlevo. Zařaď se do prostředního pruhu, dej přednost protijedoucím a odboč vlevo vjezdem.';
       else if (st.B && onApron(st.x, st.z)) s = 'Zajeď do zeleného pole u značky P. Zpátečka: drž S.';
     }
-    hTip.textContent = s; hTip.classList.toggle('on', !!s);
+    if (st.mode === 'foot') s = st.tipT > 0 ? st.tip : st.hint; else if (st.mode === 'drive' && !s && st.hint) s = st.hint;
+    hTip.textContent = s; hTip.classList.toggle('on', !!s); hudJob(); touchSync();
   }
 
   /* ---------- ovládání: WASD + mezerník ---------- */
   const map = { KeyW: 'gas', ArrowUp: 'gas', KeyS: 'brake', ArrowDown: 'brake', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
   addEventListener('keydown', e => {
-    if (st.mode !== 'drive') return;
+    if (e.code === 'KeyM' && !e.repeat) AU.mute = !AU.mute;
+    if (st.mode !== 'drive' && st.mode !== 'foot') return;
+    if (st.mode === 'foot' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) { keys[e.code === 'ArrowLeft' ? 'camL' : 'camR'] = 1; e.preventDefault(); return; }
     if (map[e.code]) { keys[map[e.code]] = 1; e.preventDefault(); }
-    if (e.code === 'Space') { if (!e.repeat) keys.tap = 1; e.preventDefault(); }
+    if (e.code === 'Space') { if (!e.repeat && st.mode === 'drive') keys.tap = 1; e.preventDefault(); }
     if (e.code === 'KeyC' && !e.repeat) camMode = 1 - camMode;
+    if (e.code === 'KeyE' && !e.repeat) act.exit = 1;
+    if (e.code === 'KeyF' && !e.repeat) act.fuel = 1;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') keys.run = 1;
   });
-  addEventListener('keyup', e => { if (map[e.code]) keys[map[e.code]] = 0; });
+  addEventListener('keyup', e => {
+    if (map[e.code]) keys[map[e.code]] = 0;
+    if (e.code === 'ArrowLeft') keys.camL = 0; if (e.code === 'ArrowRight') keys.camR = 0;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') keys.run = 0;
+  });
   document.querySelectorAll('.g-pad button').forEach(b => {
     const k = b.dataset.k;
     b.addEventListener('pointerdown', e => { e.preventDefault(); keys[k] = 1; });
@@ -972,14 +1272,16 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   function refreshOpts() {
     document.querySelectorAll('.g-sk button').forEach(b => b.classList.toggle('on', b.dataset.skin === skin));
     document.querySelectorAll('.g-mo button').forEach(b => b.classList.toggle('on', b.dataset.mood === mood));
+    document.querySelectorAll('.g-gm button').forEach(b => b.classList.toggle('on', b.dataset.gm === gmode));
     document.querySelectorAll('.g-rs button').forEach(b => b.classList.toggle('on', b.dataset.res === resKey));
     if (bFx) { bFx.textContent = 'Efekty: ' + (composer ? (fxOn ? 'zap' : 'vyp') : 'nedostupné'); bFx.classList.toggle('on', !!composer && fxOn); }
-    try { localStorage.setItem('kotlikOpts', JSON.stringify({ skin, mood, fx: fxOn, res: resKey })); } catch (e) { }
+    try { localStorage.setItem('kotlikOpts', JSON.stringify({ skin, mood, fx: fxOn, res: resKey, gm: gmode })); } catch (e) { }
   }
   $('g-ov').addEventListener('click', e => {
     const b = e.target.closest && e.target.closest('button'); if (!b) return;
     if (b.dataset.skin) { skin = b.dataset.skin; applySkin(skin); }
-    else if (b.dataset.mood) { mood = b.dataset.mood; setNight(0); }
+    else if (b.dataset.gm) { gmode = b.dataset.gm; }
+    else if (b.dataset.mood) { mood = b.dataset.mood; setNight(0); applyWeather(); }
     else if (b.dataset.res) { setRes(b.dataset.res); }
     else if (b.id === 'g-fx') { if (composer) setFx(!fxOn); }
     else return;
@@ -987,7 +1289,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   });
   if (composer) setFx(saved.fx !== false);
   setRes(resKey); setNight(0); refreshOpts();
-  $('g-start').addEventListener('click', () => { reset(); st.mode = 'drive'; $('g-ov').classList.add('hide'); $('g-start').blur(); });
+  $('g-start').addEventListener('click', () => { audioInit(); reset(); st.mode = 'drive'; $('g-ov').classList.add('hide'); $('g-start').blur(); if (gmode === 'job') tip('Směna začíná! Za chvíli zazvoní první zakázka.', 4); });
   new IntersectionObserver(e => vis = e[0].isIntersecting).observe(cv);
 
   function loop(ts) {
@@ -1001,4 +1303,3 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   }
   reset(); requestAnimationFrame(loop);
 })();
-
