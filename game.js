@@ -47,7 +47,8 @@
   let saved = {}; try { saved = JSON.parse(localStorage.getItem('kotlikOpts') || 'null') || {}; } catch (e) { }
   const RES = { low: [1280, 720], high: [1920, 1080], ultra: [2560, 1440] };
   const coarse = window.matchMedia && matchMedia('(pointer:coarse)').matches;
-  let resKey = RES[saved.res] ? saved.res : (coarse ? 'low' : 'high');
+  let resKey = (RES[saved.res] || saved.res === 'auto') ? saved.res : 'auto';
+  function resDims(k) { if (k === 'auto') { const dpr = Math.min(window.devicePixelRatio || 1, 2), w = clamp(Math.round((cv.clientWidth || 960) * dpr), 960, 2560); return [w, Math.round(w * 9 / 16)]; } return RES[k]; }
 
   /* ---------- svět podle mapy: sever = -Z, východ = +X ---------- */
   const ZB = -609, HP = 30, SX = 340, BX = SX - 17.5, BZ = ZB - 21.5, ZV = ZB - 520;
@@ -79,7 +80,7 @@
   /* ---------- renderer, nálada, obloha s mraky ---------- */
   const renderer = new T.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance' });
   const AN = renderer.capabilities.getMaxAnisotropy();
-  renderer.setPixelRatio(1); renderer.setSize(RES[resKey][0], RES[resKey][1], false);
+  renderer.setPixelRatio(1); renderer.setSize(...resDims(resKey), false);
   renderer.outputEncoding = T.sRGBEncoding; renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap;
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(55, 16 / 9, .1, 1900);
@@ -94,7 +95,7 @@
     fog: { top: C(.45, .5, .56), bot: C(.62, .65, .68), dir: [-.5, .35, .4], si: 1.1, fog: .011, hemi: .95, exp: 1.1 },
     rain: { top: C(.2, .23, .28), bot: C(.4, .43, .48), dir: [-.4, .5, .3], si: .7, fog: .0072, hemi: .9, exp: 1.12 }
   };
-  let mood = MOODS[saved.mood] ? saved.mood : 'golden', nightV = 0;
+  let mood = 'golden', nightV = 0;
   const skyU = { top: { value: new T.Color() }, bot: { value: new T.Color() }, sun: { value: SUN }, moon: { value: new T.Vector3(.3, .55, .4).normalize() }, night: { value: 0 }, time: { value: 0 }, cloud: { value: 1 } };
   const skyMat = new T.ShaderMaterial({
     uniforms: skyU, side: T.BackSide, depthWrite: false, depthTest: false, fog: false,
@@ -142,11 +143,18 @@ void main(){
 }`
   });
   const sky = new T.Mesh(new T.SphereGeometry(950, 32, 20), skyMat); sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
+  /* ---------- čas dne, slunce a počasí (open world) ---------- */
+  const WT = { abs: 8 * 60, scale: 1.35, mul: 1, sleepFrom: 0, wakeAt: 0 };   // abs = minuty od začátku dne 1
+  const hourOf = () => (WT.abs / 60) % 24, dayOf = () => Math.floor(WT.abs / 1440) + 1;
+  const sunVec = new T.Vector3(); let elevNow = 1, weatherMode = 'auto'; const wx = { next: 0 };
+  function timeSun() { const a = (hourOf() - 6) / 12 * Math.PI; elevNow = Math.sin(a); sunVec.set(Math.cos(a) * .85, elevNow, .45).normalize(); }
+  function timeApply() { timeSun(); setNight(1 - sm(-.05, .16, elevNow)); }
+  function weatherSet(w) { weatherMode = w; if (w !== 'auto') mood = ({ clear: 'golden', rain: 'rain', fog: 'fog' })[w] || 'golden'; else wx.next = 0; timeApply(); applyWeather(); }
   const nTop = C(0, .002, .02), nBot = C(.004, .008, .03), lit = [], carEnv = [];
   function setNight(n) {
-    const m = MOODS[mood]; nightV = n; SUN.set(...m.dir).normalize(); skyU.cloud.value = (mood === 'fog' || mood === 'rain') ? 1.7 : 1;
+    const m = MOODS[mood]; nightV = n; timeSun(); SUN.copy(sunVec); skyU.cloud.value = (mood === 'fog' || mood === 'rain') ? 1.7 : 1;
     skyU.night.value = n; skyU.top.value.copy(m.top).lerp(nTop, n); skyU.bot.value.copy(m.bot).lerp(nBot, n); (scene.background = scene.background || new T.Color()).copy(skyU.bot.value); scene.fog.color.copy(skyU.bot.value); scene.fog.density = m.fog * (1 + n * .6);
-    sun.intensity = lerp(m.si, 0, n); moonL.intensity = n * .7; hemi.intensity = lerp(m.hemi, .2, n); renderer.toneMappingExposure = lerp(m.exp, 1.3, n);
+    sun.intensity = lerp(m.si, 0, n) * (.3 + .7 * sm(0, .4, elevNow)); sun.color.setRGB(1, lerp(.6, .93, sm(0, .5, elevNow)), lerp(.34, .86, sm(0, .5, elevNow))); moonL.intensity = n * .7; hemi.intensity = lerp(m.hemi, .2, n); renderer.toneMappingExposure = lerp(m.exp, 1.3, n);
     lit.forEach(l => { l.m.emissiveIntensity !== undefined ? l.m.emissiveIntensity = l.k * n : l.m.intensity = l.k * n; });
     carEnv.forEach(q => q.envMapIntensity = lerp(1, .12, n));
   }
@@ -158,17 +166,17 @@ void main(){
   (() => {
     try {
       if (!(T.EffectComposer && T.RenderPass && T.UnrealBloomPass && T.ShaderPass && T.FXAAShader && renderer.capabilities.isWebGL2)) return;
-      const W2 = RES[resKey][0], H2 = RES[resKey][1];
+      const [W2, H2] = resDims(resKey);
       const rt = new T.WebGLRenderTarget(W2, H2, { type: T.HalfFloatType, format: T.RGBAFormat, minFilter: T.LinearFilter, magFilter: T.LinearFilter });
       const cp = new T.EffectComposer(renderer, rt); cp.setSize(W2, H2); cp.addPass(new T.RenderPass(scene, camera));
       cp.addPass(new T.UnrealBloomPass(new T.Vector2(W2, H2), .55, .7, .86));
       finalPass = new T.ShaderPass({
-        uniforms: { tDiffuse: { value: null }, exposure: { value: 1 }, time: { value: 0 }, res: { value: new T.Vector2(W2, H2) } },
+        uniforms: { tDiffuse: { value: null }, exposure: { value: 1 }, sharp: { value: .4 }, time: { value: 0 }, res: { value: new T.Vector2(W2, H2) } },
         vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-        fragmentShader: `varying vec2 vUv;uniform sampler2D tDiffuse;uniform float exposure,time;uniform vec2 res;
+        fragmentShader: `varying vec2 vUv;uniform sampler2D tDiffuse;uniform float exposure,time,sharp;uniform vec2 res;
 vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
 void main(){vec2 q0=vUv-.5;float ab=dot(q0,q0)*.0016;
-vec3 c=vec3(texture2D(tDiffuse,vUv+q0*ab).r,texture2D(tDiffuse,vUv).g,texture2D(tDiffuse,vUv-q0*ab).b)*exposure*.95;c=aces(c);float l=dot(c,vec3(.299,.587,.114));
+vec2 px=1./res;vec3 cc=texture2D(tDiffuse,vUv).rgb;vec3 bl=(texture2D(tDiffuse,vUv+vec2(px.x,0.)).rgb+texture2D(tDiffuse,vUv-vec2(px.x,0.)).rgb+texture2D(tDiffuse,vUv+vec2(0.,px.y)).rgb+texture2D(tDiffuse,vUv-vec2(0.,px.y)).rgb)*.25;vec3 c=max(cc+(cc-bl)*sharp,0.)*exposure*.95;c=aces(c);float l=dot(c,vec3(.299,.587,.114));
 c=mix(c,c*vec3(1.07,1.,.9),l);c=mix(vec3(l),c,1.14);c=pow(c,vec3(1./2.2));
 vec2 q=vUv-.5;c*=mix(.72,1.,smoothstep(.9,.25,length(q*vec2(1.1,1.3))));
 c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_FragColor=vec4(c,1.);}`
@@ -179,7 +187,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   })();
   function setFx(on) { fxOn = on; renderer.toneMapping = on && composer ? T.NoToneMapping : T.ACESFilmicToneMapping; }
   function setRes(k) {
-    resKey = k; const w = RES[k][0], h = RES[k][1];
+    resKey = k; const [w, h] = resDims(k);
     renderer.setPixelRatio(1); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
     const sh = w >= 1920 ? 4096 : 2048; sun.shadow.mapSize.set(sh, sh); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
     if (composer) { composer.setSize(w, h); fxPass.material.uniforms.resolution.value.set(1 / w, 1 / h); finalPass.uniforms.res.value.set(w, h); }
@@ -281,8 +289,8 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   const winMat = std({ color: 0xffffff, map: winTex, roughness: .15, metalness: .35, envMap: envTex, envMapIntensity: .9, emissive: 0xffffff, emissiveMap: winEmit, emissiveIntensity: 0 }); lit.push({ m: winMat, k: 2.2 });
   const lampMat = std({ color: 0xfff6d8, emissive: 0xfff0c0, emissiveIntensity: 0, roughness: .2 }); lit.push({ m: lampMat, k: 3 });
   // materiály domů (barvu stěn a střech dává každá instance)
-  const wallMat = std({ map: plaster, vertexColors: true, roughness: .95 });
-  const roofMat = std({ map: tiles, vertexColors: true, roughness: .78, side: T.DoubleSide });
+  const wallMat = std({ map: plaster, bumpMap: plaster, bumpScale: .8, vertexColors: true, roughness: .95 });
+  const roofMat = std({ map: tiles, bumpMap: tiles, bumpScale: 1.4, vertexColors: true, roughness: .78, side: T.DoubleSide });
 
   /* ---------- pomocné: geometrie a slučování ---------- */
   const dm = new T.Object3D(), tc = new T.Color();
@@ -323,7 +331,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     const j = (Math.sin(x * 1.3) * Math.cos(z * 1.1)) * .012 + row; tcol.set([r + j, g + j, b + j * .5], i * 3);
   }
   tg.setAttribute('color', new T.BufferAttribute(tcol, 3)); tg.computeVertexNormals();
-  const terrain = new T.Mesh(tg, std({ vertexColors: true, map: grassTex, roughness: 1 })); terrain.receiveShadow = true; scene.add(terrain);
+  const terrain = new T.Mesh(tg, std({ vertexColors: true, map: grassTex, bumpMap: grassTex, bumpScale: 1.6, roughness: 1 })); terrain.receiveShadow = true; scene.add(terrain);
 
   /* ---------- silnice ---------- */
   function ribbon(pts, W, mat, yo) {
@@ -821,9 +829,9 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   function reset() {
     const p = pathAt(0), r = [-p.tz, p.tx];
     st = { mode: 'idle', x: p.x + r[0] * 1.75, z: p.z + r[1] * 1.75, psi: Math.atan2(-p.tx, -p.tz), v: 0, s: 0, fuel: FUEL, time: 0, t: 0, blink: false, blinkOn: false, sig: false, penalty: 0, steer: 0, delta: 0, revT: 0, sleep: 0, wheel: 0, rust: false, tip: '', tipT: 0, sleepT: 0, done: 0, B: false, bumpT: 0, tA: 3, tB: 2, wrong: false, money: 0, shift: 540, hasBag: false, hint: '', stopT: 0, blinkPrev: false };
-    JOB.cur = null; JOB.next = 5; marker.visible = false; char.visible = false; fs.phase = 0;
+    JOB.cur = null; JOB.next = 5; JOB.offers = [makeOffer(), makeOffer()]; JOB.offerT = 30; marker.visible = false; char.visible = false; fs.phase = 0;
     npcs.forEach(n => { n.on = false; n.c.car.visible = false; });
-    setNight(0); sleepBox.classList.remove('on'); camInit = false; applySkin(skin);
+    timeApply(); sleepBox.classList.remove('on'); camInit = false; applySkin(skin);
   }
   function end(title, text) { st.mode = 'over'; st.v = 0; say(title, text, 'Zkusit znovu'); }
   function tip(s, t) { st.tip = s; st.tipT = t; }
@@ -837,7 +845,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
 
   /* ==================== NOVÉ: postava, vystupování, zakázky, počasí, zvuk, mobil ==================== */
   const act = { exit: 0, fuel: 0 }, joy = { x: 0, y: 0, on: false };
-  let gmode = saved.gm === 'job' ? 'job' : 'story';
+  let gmode = 'job';
   const fs = { x: 0, y: 0, z: 0, yaw: 0, camYaw: 0, phase: 0, moving: 0, stepN: 0 };
   const JOB = { cur: null, next: 4 };
   const PICK = at(-3.7, 25.5), PUMPS = [at(14.5, 38), at(19.5, 38), at(13.75, 27), at(18.25, 27)];
@@ -918,19 +926,19 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   }
   function burst(freq, dur, vol, type = 'lowpass') {
     if (!AU.ctx || AU.mute) return; const c = AU.ctx, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(), t = c.currentTime;
-    s.buffer = AU.nb; f.type = type; f.frequency.value = freq; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur); s.connect(f); f.connect(g); g.connect(AU.master); s.start(t, Math.random() * 1.5, dur + .05);
+    s.buffer = AU.nb; f.type = type; f.frequency.value = freq; g.gain.setValueAtTime(vol * VOL.fx, t); g.gain.exponentialRampToValueAtTime(.001, t + dur); s.connect(f); f.connect(g); g.connect(AU.master); s.start(t, Math.random() * 1.5, dur + .05);
   }
   function tone(f1, f2, dur, vol) {
     if (!AU.ctx || AU.mute) return; const c = AU.ctx, o = c.createOscillator(), g = c.createGain(), t = c.currentTime;
-    o.type = 'sine'; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur * .6); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur); o.connect(g); g.connect(AU.master); o.start(t); o.stop(t + dur + .05);
+    o.type = 'sine'; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(f2, t + dur * .6); g.gain.setValueAtTime(vol * VOL.fx, t); g.gain.exponentialRampToValueAtTime(.001, t + dur); o.connect(g); g.connect(AU.master); o.start(t); o.stop(t + dur + .05);
   }
   const sfx = { tick: () => burst(2400, .05, .3, 'bandpass'), step: () => burst(240, .09, .45), bump: () => burst(170, .3, 1), door: () => burst(320, .14, .8), beep: () => tone(660, 990, .2, .18), cash: () => { tone(880, 1320, .22, .2); setTimeout(() => tone(1320, 1760, .25, .16), 140); }, fail: () => tone(440, 180, .4, .2) };
   function audioUpdate() {
     if (!AU.ctx) return; const t = AU.ctx.currentTime, drv = st.mode === 'drive', sp = Math.abs(st.v), gas = drv && keys.gas ? 1 : 0, f = 34 + sp * 2.6 + gas * 10;
-    AU.master.gain.value = AU.mute ? 0 : .5;
+    AU.master.gain.value = (AU.mute || paused) ? 0 : VOL.master;
     AU.o1.frequency.setTargetAtTime(f, t, .08); AU.o2.frequency.setTargetAtTime(f * (1.005 + (st.rust ? .03 : 0)), t, .08);
-    AU.lp.frequency.setTargetAtTime(260 + sp * 22 + gas * 160, t, .1); AU.eg.gain.setTargetAtTime(drv ? .05 + gas * .05 + sp * .0015 : 0, t, .15);
-    AU.wind.gain.setTargetAtTime(drv ? Math.min(.12, sp * .004) : 0, t, .2); AU.rain.gain.setTargetAtTime(mood === 'rain' ? .09 : 0, t, .5);
+    AU.lp.frequency.setTargetAtTime(260 + sp * 22 + gas * 160, t, .1); AU.eg.gain.setTargetAtTime((drv ? .05 + gas * .05 + sp * .0015 : 0) * VOL.engine, t, .15);
+    AU.wind.gain.setTargetAtTime((drv ? Math.min(.12, sp * .004) : 0) * VOL.amb, t, .2); AU.rain.gain.setTargetAtTime((mood === 'rain' ? .09 : 0) * VOL.amb, t, .5);
   }
 
   /* ---------- déšť a mokrá silnice ---------- */
@@ -977,7 +985,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   }
   function completeJob(j) {
     const bonus = Math.round(clamp(j.time / j.total, 0, 1) * (j.type === 'wolt' ? 80 : 120)), total = j.reward + bonus;
-    st.money += total; st.hasBag = false; JOB.cur = null; JOB.next = 4; marker.visible = false; sfx.cash();
+    st.money += total; STATS.jobs++; st.hasBag = false; JOB.cur = null; JOB.next = 4; marker.visible = false; sfx.cash();
     tip(`+${total} Kč (spropitné ${bonus} Kč)`, 4);
     try { localStorage.setItem('kotlikBest', Math.max(+localStorage.getItem('kotlikBest') || 0, st.money)); } catch (e) { }
   }
@@ -991,13 +999,12 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     st.mode = 'over'; st.v = 0; marker.visible = false; say('Konec směny', `Vyděláno ${st.money} Kč.<br>Tvůj rekord: ${best} Kč.`, 'Další směna');
   }
   function jobTick(dt) {
-    st.shift -= dt; if (st.shift <= 0) { finishShift(); return; }
+    offersTick(dt);
     const foot = st.mode === 'foot', px = foot ? fs.x : st.x, pz = foot ? fs.z : st.z;
     if (act.fuel) { act.fuel = 0; if (nearPump(px, pz)) refuel(); }
-    const j = JOB.cur;
-    if (!j) { JOB.next -= dt; if (JOB.next <= 0) newJob(); marker.visible = false; return; }
+    const j = JOB.cur; if (!j) { marker.visible = false; return; }
     j.time -= dt;
-    if (j.time <= 0) { st.money = Math.max(0, st.money - 40); st.hasBag = false; JOB.cur = null; JOB.next = 5; marker.visible = false; tip('Zákazník to vzdal! -40 Kč', 4); sfx.fail(); return; }
+    if (j.time <= 0) { st.money = Math.max(0, st.money - 40); st.hasBag = false; JOB.cur = null; marker.visible = false; tip('Zákazník to vzdal! -40 Kč', 4); sfx.fail(); return; }
     markM.color.setHex(j.stage === 'pickup' ? 0x39a7ff : 0xffd21f); marker.position.set(j.target[0], ground(j.target[0], j.target[1]), j.target[1]); marker.visible = true;
     if (foot) {
       if (Math.hypot(fs.x - j.target[0], fs.z - j.target[1]) < 2.3) {
@@ -1040,6 +1047,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
       st.stopT = Math.abs(st.v) < 1.2 ? (st.stopT || 0) + dt : 0;
       if (st.stopT > 1.2) h = gmode === 'job' && nearPump(st.x, st.z) && st.fuel < 98 ? `F – natankovat (${Math.ceil((100 - st.fuel) * 1.1)} Kč) · E – vystoupit` : 'E – vystoupit';
     }
+    if (st.mode === 'drive' && st.stopT > .6 && Math.abs(st.x - BX) < 1.7 && Math.abs(st.z - BZ) < 2.6 && Math.abs(Math.cos(st.psi)) > .85) h = 'Z – jít spát (nový den)';
     st.hint = h;
   }
 
@@ -1050,8 +1058,8 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   const gjM = $('gj-money'), gjS = $('gj-shift'), gjT = $('gj-title'), gjA = $('gj-arr'), gjD = $('gj-dist'), gjTm = $('gj-time'), gjB = $('gj-bar');
   function hudJob() {
     const on = gmode === 'job' && (st.mode === 'drive' || st.mode === 'foot'); jp.style.display = on ? 'block' : 'none'; if (!on) return;
-    gjM.textContent = st.money + ' Kč'; const sh = Math.max(0, Math.ceil(st.shift)); gjS.textContent = '⏱ směna ' + Math.floor(sh / 60) + ':' + String(sh % 60).padStart(2, '0');
-    const j = JOB.cur; if (!j) { gjT.textContent = 'Čekám na další zakázku…'; gjA.style.visibility = 'hidden'; gjD.textContent = ''; gjTm.textContent = ''; gjB.style.width = '0'; return; }
+    gjM.textContent = st.money + ' Kč'; gjS.textContent = '🕒 Den ' + dayOf() + ' · ' + fmtTime();
+    const j = JOB.cur; if (!j) { gjT.textContent = 'Žádná zakázka – otevři telefon (T)'; gjA.style.visibility = 'hidden'; gjD.textContent = ''; gjTm.textContent = ''; gjB.style.width = '0'; return; }
     gjT.textContent = j.type === 'wolt' ? (j.stage === 'pickup' ? '🍔 Vyzvedni jídlo v KM Prona' : `🍔 Doruč ${j.item}: ${j.name}, č.p. ${j.num}`) : `🔧 ${j.name}: ${j.what} (č.p. ${j.num})`;
     const foot = st.mode === 'foot', px = foot ? fs.x : st.x, pz = foot ? fs.z : st.z, dx = j.target[0] - px, dz = j.target[1] - pz, rel = wrapA(Math.atan2(-dx, -dz) - (foot ? fs.camYaw : st.psi));
     gjA.style.visibility = 'visible'; gjA.style.transform = `rotate(${-rel}rad)`; gjD.textContent = Math.round(Math.hypot(dx, dz)) + ' m'; gjTm.textContent = Math.ceil(j.time) + ' s'; gjB.style.width = clamp(j.time / j.total, 0, 1) * 100 + '%'; gjB.style.background = j.time / j.total < .25 ? '#e8574a' : '#8fe36d';
@@ -1061,21 +1069,21 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   const touchEl = document.createElement('div'); touchEl.id = 'g-touch';
   touchEl.innerHTML = `<div class="gt gt-drive gt-L"><button data-k="left">◀</button><button data-k="right">▶</button></div>
 <div class="gt gt-drive gt-R"><button data-k="brake">Brzda</button><button class="big" data-k="gas">Plyn</button></div>
-<div class="gt gt-drive gt-M"><button data-a="tap">⬅ Blinkr</button><button data-a="cam">Kamera</button><button data-a="exit">Vystoupit</button><button data-a="fuel">Tankovat</button></div>
+<div class="gt gt-drive gt-M"><button data-a="tap">⬅ Blinkr</button><button data-a="cam">Kamera</button><button data-a="exit">Vystoupit</button><button data-a="fuel">Tankovat</button><button data-a="sleep">Spát</button><button data-a="phone">📱</button></div>
 <div class="gt gt-foot gt-L"><div id="gt-joy"><i></i></div></div>
-<div class="gt gt-foot gt-R"><button data-k="run">Běh</button><button data-a="fuel">Tankovat</button><button class="big" data-a="exit">Nastoupit</button></div>`;
+<div class="gt gt-foot gt-R"><button data-k="run">Běh</button><button data-a="phone">📱</button><button data-a="fuel">Tankovat</button><button class="big" data-a="exit">Nastoupit</button></div>`;
   cv.parentNode.appendChild(touchEl);
   let touchOn = !!coarse;
   function touchLayout() {
     document.querySelectorAll('.g-pad').forEach(e => e.style.display = 'none');
-    const m = $('g-map'), f = $('g-fs'); if (m) { m.style.bottom = 'auto'; m.style.top = '128px'; } if (f) { f.style.left = 'auto'; f.style.right = '12px'; f.style.bottom = 'auto'; f.style.top = '78px'; }
+    const m = $('g-map'), f = $('g-fs'); if (m) { m.style.bottom = 'auto'; m.style.top = '172px'; } if (f) { f.style.left = 'auto'; f.style.right = '12px'; f.style.bottom = 'auto'; f.style.top = '126px'; }
   }
   if (touchOn) touchLayout();
   addEventListener('touchstart', () => { if (!touchOn) { touchOn = true; touchLayout(); } }, { passive: true, once: true });
   function touchSync() { touchEl.dataset.m = st.mode; touchEl.classList.toggle('on', touchOn && (st.mode === 'drive' || st.mode === 'foot')); }
   touchEl.addEventListener('pointerdown', e => {
     const b = e.target.closest && e.target.closest('button'); if (!b) return; e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (x) { } b.classList.add('dn'); audioInit();
-    if (b.dataset.k) keys[b.dataset.k] = 1; else { const a = b.dataset.a; if (a === 'tap') keys.tap = 1; else if (a === 'cam') camMode = 1 - camMode; else if (a === 'exit') act.exit = 1; else if (a === 'fuel') act.fuel = 1; }
+    if (b.dataset.k) keys[b.dataset.k] = 1; else { const a = b.dataset.a; if (a === 'tap') keys.tap = 1; else if (a === 'cam') camMode = 1 - camMode; else if (a === 'exit') act.exit = 1; else if (a === 'fuel') act.fuel = 1; else if (a === 'sleep') act.sleep = 1; else if (a === 'phone') togglePhone(); }
   });
   const relBtn = e => { const b = e.target.closest && e.target.closest('button'); if (!b) return; b.classList.remove('dn'); if (b.dataset.k) keys[b.dataset.k] = 0; };
   touchEl.addEventListener('pointerup', relBtn); touchEl.addEventListener('pointercancel', relBtn);
@@ -1087,19 +1095,253 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     joyEl.addEventListener('pointerup', end); joyEl.addEventListener('pointercancel', end); }
   { let drag = null;   // táhnutí po scéně otáčí kamerou při chůzi (myš i prst)
     cv.addEventListener('pointerdown', e => { if (st.mode === 'foot') { drag = { id: e.pointerId, x: e.clientX }; try { cv.setPointerCapture(e.pointerId); } catch (x) { } } });
-    cv.addEventListener('pointermove', e => { if (drag && e.pointerId === drag.id) { fs.camYaw -= (e.clientX - drag.x) * .006 * (RES[resKey][0] / cv.clientWidth > 1.5 ? 1.4 : 1); drag.x = e.clientX; } });
+    cv.addEventListener('pointermove', e => { if (drag && e.pointerId === drag.id) { fs.camYaw -= (e.clientX - drag.x) * .006 * 1; drag.x = e.clientX; } });
     const up = e => { if (drag && e.pointerId === drag.id) drag = null; }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up); }
 
   /* ---------- nabídka: režim hry a počasí Déšť (přidá se do úvodní obrazovky) ---------- */
-  { const start = $('g-start'), row = document.createElement('div'); row.className = 'g-optrow';
-    row.innerHTML = '<span>Režim</span><div class="g-skins g-gm"><button data-gm="story">Cesta do KM Prona</button><button data-gm="job">Rozvoz a zakázky</button></div>'; start.parentNode.insertBefore(row, start);
-    const mo = document.querySelector('.g-mo'); if (mo && !mo.querySelector('[data-mood=rain]')) { const b = document.createElement('button'); b.dataset.mood = 'rain'; b.textContent = 'Déšť'; mo.appendChild(b); }
-    const tx = $('g-text'); if (tx) tx.innerHTML = 'Jeď z Vrbčan na státovku a do KM Prona, nebo si zvol <b>Rozvoz a zakázky</b>: vozíš jídlo a opravuješ kotle.<br>W plyn, S brzda, A/D zatáčení, mezerník blinkr, C kamera, <b>E vystoupit / nastoupit</b>, F tankovat, Shift běh. Na mobilu máš tlačítka přímo ve hře.'; }
+  { const start = $('g-start');
+    const mo = document.querySelector('.g-mo'); if (mo) { mo.innerHTML = '<button data-mood="auto">Auto</button><button data-mood="golden">Jasno</button><button data-mood="rain">Déšť</button><button data-mood="fog">Mlha</button>'; if (mo.previousElementSibling) mo.previousElementSibling.textContent = 'Počasí'; }
+    const tx = $('g-text'); if (tx) tx.innerHTML = 'Open world: jezdi, chod pěšky a vytáhni <b>telefon (T)</b> pro objednávky a zprávy od holek. Přespi na benzince a začne nový den.<br>W plyn, S brzda, A/D zatáčení, mezerník blinkr, <b>E</b> vystoupit/nastoupit, F tankovat, Z spát, Esc menu.'; }
   applyWeather();
+
+
+  /* ==================== OPEN WORLD: telefon, zprávy, menu, ukládání, nový den ==================== */
+  let paused = false, phoneOpen = false, phoneView = 'home', phoneChat = null, lastDay = 1, tAcc = 0, saveT = 0, beatT = 0, beatCool = 20;
+  const VOL = { master: .5, engine: 1, amb: 1, fx: 1 }; let sharp = .4, tspeed = 1;
+  const STATS = { jobs: 0 };
+  if (saved.vol) Object.assign(VOL, saved.vol); if (typeof saved.sharp === 'number') sharp = saved.sharp; if (typeof saved.ts === 'number') tspeed = saved.ts; if (saved.mute) AU.mute = true;
+  WT.mul = tspeed; weatherSet(saved.wx || 'auto');
+  const p2 = n => String(n).padStart(2, '0'), fmtTime = () => p2(Math.floor(hourOf())) + ':' + p2(Math.floor(WT.abs % 60));
+  function saveOpts() { try { localStorage.setItem('kotlikOpts', JSON.stringify({ skin, wx: weatherMode, fx: fxOn, res: resKey, gm: 'job', vol: VOL, sharp, ts: tspeed, mute: AU.mute })); } catch (e) { } }
+
+  /* ---------- styly: telefon, menu, bannery ---------- */
+  { const sty = document.createElement('style'); sty.textContent = `
+#g-btns{position:absolute;right:12px;top:78px;z-index:13;display:none;gap:8px}
+#g-btns button{position:relative;width:42px;height:42px;border-radius:50%;border:1px solid #4a5055;background:rgba(16,18,20,.8);color:#fff;font-size:1.15rem;cursor:pointer;backdrop-filter:blur(4px)}
+#g-btns button:hover{border-color:#ffd21f}#g-btns i{position:absolute;right:-3px;top:-3px;min-width:17px;height:17px;border-radius:9px;background:#e8574a;color:#fff;font:700 .7rem/17px Barlow,sans-serif;font-style:normal;text-align:center;display:none}
+#g-toast2{position:absolute;left:50%;top:70px;transform:translate(-50%,-8px);z-index:14;max-width:80%;padding:.5em 1.1em;border-radius:12px;background:rgba(16,18,20,.9);border:1px solid #ffd21f;color:#fff;font:600 clamp(.75rem,1.7vw,1rem) Barlow,sans-serif;opacity:0;transition:.3s;pointer-events:none;text-align:center}
+#g-toast2.on{opacity:1;transform:translate(-50%,0)}
+#g-banner{position:absolute;inset:0;z-index:15;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .8s;background:radial-gradient(ellipse at center,rgba(0,0,0,.45),transparent 70%);text-align:center;color:#fff}
+#g-banner.on{opacity:1}#g-banner b{font:400 clamp(1.8rem,6vw,4rem) 'Archivo Black',sans-serif;color:#ffd21f;text-shadow:0 4px 0 rgba(0,0,0,.6)}#g-banner span{font:600 clamp(.9rem,2.2vw,1.4rem) Barlow,sans-serif;margin-top:.4em}
+#g-phone{position:absolute;right:14px;bottom:10px;height:min(94%,540px);aspect-ratio:9/18;z-index:14;border-radius:26px;background:#0b0d10;border:3px solid #2b3036;box-shadow:0 20px 60px rgba(0,0,0,.8),inset 0 0 0 2px #14171b;display:flex;flex-direction:column;overflow:hidden;transform:translateY(112%);transition:transform .35s cubic-bezier(.2,.9,.3,1);font-family:Barlow,sans-serif;color:#e8ecf0}
+#g-phone.on{transform:none}
+#g-phone .ph-bar{display:flex;justify-content:space-between;padding:8px 16px 4px;font-size:.78rem;font-weight:700}
+#g-phone .ph-screen{flex:1;overflow:auto;padding:6px 10px;background:linear-gradient(#1a2430,#0e141b)}
+#g-phone .ph-home{height:26px;border:0;background:#0b0d10;cursor:pointer;position:relative}#g-phone .ph-home::after{content:"";position:absolute;left:50%;top:9px;width:70px;height:5px;margin-left:-35px;border-radius:3px;background:#5a6068}
+#g-phone h4{font:400 1.05rem 'Archivo Black',sans-serif;margin:4px 0 8px}
+#g-phone .ph-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:10px 0}
+#g-phone .ph-app{background:none;border:0;color:#e8ecf0;cursor:pointer;font:600 .72rem Barlow,sans-serif;position:relative}
+#g-phone .ph-app span{display:flex;align-items:center;justify-content:center;width:54px;height:54px;margin:0 auto 4px;border-radius:14px;font-size:1.7rem;background:#2a3744}
+#g-phone .ph-app i{position:absolute;right:6px;top:-4px;min-width:18px;height:18px;border-radius:9px;background:#e8574a;font:700 .7rem/18px Barlow;font-style:normal;color:#fff}
+#g-phone .ph-card{background:#223040;border-radius:12px;padding:8px 10px;margin-bottom:8px;font-size:.8rem;line-height:1.3}
+#g-phone .ph-card b{display:block;margin-bottom:2px}
+#g-phone .ph-btn{border:0;border-radius:9px;background:#ffd21f;color:#15171a;font:700 .78rem Barlow,sans-serif;padding:6px 12px;cursor:pointer;margin-top:5px}
+#g-phone .ph-btn.alt{background:#3a4654;color:#fff}
+#g-phone .ph-row{display:flex;align-items:center;gap:10px;padding:8px;border-radius:12px;background:#223040;margin-bottom:7px;cursor:pointer;border:0;color:inherit;width:100%;text-align:left;font-family:inherit}
+#g-phone .ph-av{width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:1.4rem;flex:none}
+#g-phone .ph-row small{display:block;color:#93a1b0;font-size:.72rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+#g-phone .ph-row u{margin-left:auto;text-decoration:none;min-width:20px;height:20px;border-radius:10px;background:#e8574a;font:700 .75rem/20px Barlow;text-align:center}
+#g-phone .ph-back{background:none;border:0;color:#ffd21f;font:700 .9rem Barlow;cursor:pointer;padding:0 6px 0 0}
+#g-phone .ph-msgs{display:flex;flex-direction:column;gap:5px;min-height:62%}
+#g-phone .ph-m{max-width:82%;padding:6px 10px;border-radius:14px;font-size:.82rem;line-height:1.3;word-wrap:break-word}
+#g-phone .ph-m.them{background:#2e3d4e;align-self:flex-start;border-bottom-left-radius:4px}#g-phone .ph-m.me{background:#2f8f4e;align-self:flex-end;border-bottom-right-radius:4px}
+#g-phone .ph-m small{display:block;opacity:.55;font-size:.62rem;margin-top:2px}
+#g-phone .ph-chips{display:flex;flex-direction:column;gap:5px;margin:8px 0}
+#g-phone .ph-chips button{border:1px solid #ffd21f;background:transparent;color:#ffd21f;border-radius:12px;padding:6px 9px;font:600 .76rem Barlow;cursor:pointer;text-align:left}
+#g-phone .ph-in{display:flex;gap:6px;margin-top:6px}#g-phone .ph-in input{flex:1;min-width:0;border-radius:16px;border:1px solid #3a4654;background:#10161d;color:#fff;padding:7px 11px;font:500 .82rem Barlow}
+#g-menu{position:absolute;inset:0;z-index:30;display:none;align-items:center;justify-content:center;background:rgba(8,10,12,.82);backdrop-filter:blur(4px);font-family:Barlow,sans-serif;color:#e8e2d3}
+#g-menu.on{display:flex}
+#g-menu .mp{width:min(94%,600px);max-height:94%;overflow:auto;background:#1b1e20;border:1px solid #4a5055;border-radius:14px;padding:14px 18px;box-shadow:0 20px 60px rgba(0,0,0,.8)}
+#g-menu h3{margin:0 0 8px;color:#ffd21f}#g-menu .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+#g-menu .tabs button,#g-menu .mbtn{border:2px solid #4a5055;background:transparent;color:#e8e2d3;border-radius:999px;padding:5px 14px;font:700 .9rem Barlow;cursor:pointer}
+#g-menu .tabs button.on,#g-menu .mbtn.main{background:#ffd21f;border-color:#ffd21f;color:#15171a}
+#g-menu table{border-collapse:collapse;width:100%;font-size:.88rem}#g-menu td{padding:4px 6px;border-bottom:1px solid #2e3338}#g-menu td:first-child{color:#ffd21f;white-space:nowrap;font-weight:700}
+#g-menu label{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:.92rem}#g-menu label span{min-width:130px}#g-menu input[type=range]{flex:1}#g-menu select{background:#10161d;color:#fff;border:1px solid #4a5055;border-radius:8px;padding:4px 8px;font:600 .9rem Barlow}
+#g-menu .mrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#g-menu p{font-size:.85rem;color:#9d998d;margin:6px 0}`;
+    document.head.appendChild(sty); }
+
+  /* ---------- tlačítka Menu a Telefon, toast, banner ---------- */
+  const btnsEl = document.createElement('div'); btnsEl.id = 'g-btns'; btnsEl.innerHTML = '<button id="gb-menu" title="Menu (Esc)">☰</button><button id="gb-phone" title="Telefon (T)">📱<i id="gb-badge"></i></button>'; cv.parentNode.appendChild(btnsEl);
+  const toastEl = document.createElement('div'); toastEl.id = 'g-toast2'; cv.parentNode.appendChild(toastEl); let toastTm = 0;
+  function showToast(t) { toastEl.textContent = t; toastEl.classList.add('on'); clearTimeout(toastTm); toastTm = setTimeout(() => toastEl.classList.remove('on'), 4200); }
+  const banEl = document.createElement('div'); banEl.id = 'g-banner'; cv.parentNode.appendChild(banEl); let banTm = 0;
+  function showBanner(a, b, ms) { banEl.innerHTML = '<b></b><span></span>'; banEl.firstChild.textContent = a; banEl.lastChild.textContent = b; banEl.classList.add('on'); clearTimeout(banTm); banTm = setTimeout(() => banEl.classList.remove('on'), ms || 4000); }
+  sfx.msg = () => { tone(1046, 1568, .12, .18); setTimeout(() => tone(1318, 1760, .14, .15), 130); };
+
+  /* ---------- nabídky objednávek (telefon) ---------- */
+  JOB.offers = []; JOB.offerT = 30;
+  function makeOffer() { return { type: Math.random() < .6 ? 'wolt' : 'repair', house: pick(houseList), name: pick(NAMES), what: pick(WHAT), item: pick(FOOD) }; }
+  const playerPos = () => st.mode === 'foot' ? [fs.x, fs.z] : [st.x, st.z];
+  function offerCalc(o, px, pz) { const hy = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), dist = o.type === 'wolt' ? hy([px, pz], PICK) + hy(PICK, o.house.door) : hy([px, pz], o.house.door); return { dist, time: 50 + dist * 1.3 / 11, reward: o.type === 'wolt' ? Math.round(120 + dist * .12) : Math.round(300 + dist * .05) }; }
+  function offersTick(dt) {
+    JOB.offerT -= dt; if (JOB.offerT > 0) return; JOB.offerT = 40 + Math.random() * 30;
+    if (JOB.offers.length >= 4) JOB.offers.shift(); JOB.offers.push(makeOffer()); notify('📦 Nová objednávka v telefonu (T)'); if (phoneOpen && phoneView === 'orders') renderPhone(); badge();
+  }
+  function acceptOffer(i) {
+    if (JOB.cur) { tip('Už máš rozjetou zakázku.', 2.5); return; } const o = JOB.offers[i]; if (!o) return; const [px, pz] = playerPos(), c = offerCalc(o, px, pz);
+    JOB.cur = { type: o.type, stage: o.type === 'wolt' ? 'pickup' : 'go', door: o.house.door, target: o.type === 'wolt' ? PICK : o.house.door, time: c.time, total: c.time, reward: c.reward, name: o.name, what: o.what, item: o.item, num: o.house.num, hold: 0 };
+    JOB.offers.splice(i, 1); tip('Zakázka přijata! Řiď se šipkou.', 3.5); sfx.beep(); closePhone();
+  }
+  function cancelJob() { if (!JOB.cur) return; st.money = Math.max(0, st.money - 20); JOB.cur = null; st.hasBag = false; marker.visible = false; tip('Zakázka zrušena, -20 Kč', 3); }
+
+  /* ---------- kontakty a naskriptované zprávy ---------- */
+  const CONTACTS = [
+    { id: 'dani', name: 'Danielka', sub: 'dcera', av: '👧', col: '#ff8fb8' },
+    { id: 'eli', name: 'Eliška', sub: 'dcera', av: '🧑‍🎤', col: '#7ab8ff' },
+    { id: 'pet', name: 'Peťulka', sub: 'bývalá', av: '💔', col: '#c78bff' }];
+  const CHAT = {}; CONTACTS.forEach(c => CHAT[c.id] = { log: [], unread: 0, opts: null, done: {}, typing: false });
+  const spend = n => { if (st.money >= n) { st.money -= n; return true; } return false; };
+  const BEATS = [
+    { id: 'd1', c: 'dani', cond: () => hourOf() >= 9 || dayOf() > 1, text: 'Tati, ahoj! 🥰 Doufám, že jedeš opatrně. Mám tě moc ráda!', opts: [{ l: 'Ahoj Danielko, taky tě mám rád ❤️', r: 'Jééé 😍 A nezapomeň mi dát pusu na dobrou noc!' }, { l: 'Ahoj, zrovna rozvážím jídlo', r: 'Jako Wolt? 😄 Tak ať to nevystydne!' }] },
+    { id: 'd2', c: 'dani', cond: () => STATS.jobs >= 2, text: 'Tati, kdy dneska přijedeš? Chci ti ukázat obrázek s Oktávkou! 🚗🎨', opts: [{ l: 'Večer, ukážeš mi ho', r: 'Hurá! Nakreslila jsem ti ji i s rezavým flekem 😂' }, { l: 'Dneska budu spát na benzince', r: 'Zase? Tak ať ti je tam teplo. Posílám pusu přes telefon 😘' }] },
+    { id: 'd3', c: 'dani', cond: () => dayOf() >= 2 && hourOf() >= 8, text: 'Dobré ráno tati ☀️ Povedlo se ti se vyspat?', opts: [{ l: 'Spal jsem jako dřevo 😴', r: 'To je dobře! Dřevo je tvrdé, ale ty jsi taky tvrďák 💪' }, { l: 'Ještě pořád zívám 🥱', r: 'Dej si kafe a pak zajeď pro něco dobrého 🍰' }] },
+    { id: 'd4', c: 'dani', cond: () => dayOf() >= 3, text: 'Eliška říká, že tvoje Oktávka je pojízdná rez. To není pravda, že ne? 🥺', opts: [{ l: 'Ne, je to veteránek!', r: 'Já to věděla! Řeknu jí to 😤' }, { l: 'Možná trošku 😅', r: 'Já ji stejně miluju. A tebe ještě víc 💕' }] },
+    { id: 'd5', c: 'dani', cond: () => st.money >= 1000, text: 'Tati, můžeme o víkendu na zmrzlinu? 🍦 Jestli už nejsi chudý 😄', opts: [{ l: 'Pojedeme, jak budeš chtít', r: 'Jupí! Udělám ti k tomu tabulku 📅' }, { l: 'Teď šetřím na naftu', r: 'Tak ti dám půlku své zmrzliny 🍦' }] },
+    { id: 'e1', c: 'eli', cond: () => hourOf() >= 10 || dayOf() > 1, text: 'tati kdy mi pošleš kapesný? 😬', opts: [{ l: 'Posílám 200 Kč 💸', r: () => spend(200) ? 'díky!!! seš nejlepší 😍' : 'okej... nic se neděje 🙄 (nemáš na to)' }, { l: 'Až vyděláš, ne ty 😄', r: 'haha vtipný. jako vždycky' }, { l: 'Tento týden nic, promiň', r: 'ok, chápu. dej na sebe pozor' }] },
+    { id: 'e2', c: 'eli', cond: () => STATS.jobs >= 1, text: 'kámoška mi poslala fotku tvojí Oktávky. je fakt rezavá 😂', opts: [{ l: 'Je to patina!', r: 'lol 🤣 patina jak vyšitá' }, { l: 'A kdo ti ji poslal?', r: 'nikdo. zaručeně. 👀' }] },
+    { id: 'e3', c: 'eli', cond: () => dayOf() >= 2 && hourOf() >= 12, text: 'tati, můžu dneska spát u Kláry? 🙏', opts: [{ l: 'Jo, ale napiš večer', r: 'jsi nejlepší!!! napíšu ❤️' }, { l: 'Ne, dneska domů', r: 'fajn... 😒 ale příště jo?' }] },
+    { id: 'e4', c: 'eli', cond: () => dayOf() >= 3, text: 'mimochodem, Peťulka se ptala, jestli nechceš zavolat. nebudu se do toho plést', opts: [{ l: 'Díky, Elo. Ozvu se jí později.', r: 'ok. jsem ráda 🙂' }, { l: 'Teď ne.', r: 'chápu. jenom říkám.' }] },
+    { id: 'e5', c: 'eli', cond: () => dayOf() >= 4, text: 'viděla jsem tě v noci u KM Prona. zase spíš v autě? 😅 aspoň si dej deku', opts: [{ l: 'Deku mám, díky starostlivá dcero', r: 'hlídám tě. někdo musí 😎' }, { l: 'Nespím, jen odpočívám očima', r: 'jasně tati, jasně 😂' }] },
+    { id: 'p1', c: 'pet', cond: () => hourOf() >= 11 || dayOf() > 1, text: 'Ahoj. Vidím, že pořád jezdíš s tou Oktávkou. Přežila už STK? 😒', opts: [{ l: 'Ahoj, přežila. Jak se máš?', r: 'Dobře. Díky, že ses zeptal.' }, { l: 'Co chceš, Peťo?', r: 'Nic. Jen mě to napadlo.' }, { l: 'Nebudu s tebou psát', r: 'Jak chceš.' }] },
+    { id: 'p2', c: 'pet', cond: () => STATS.jobs >= 3, text: 'Slyšela jsem, že rozvážíš jídlo. Aspoň něco ti jde 🙂', opts: [{ l: 'Jde mi i opravovat kotle', r: 'To říkáš pořád 😄' }, { l: 'To je od tebe milé', r: 'Neber to jako moc.' }] },
+    { id: 'p3', c: 'pet', cond: () => dayOf() >= 2 && hourOf() >= 21, text: 'Ty zase spíš u té benzinky? 😒', opts: [{ l: 'Je tam klid a čerstvá káva', r: 'No jo. Aspoň něco.' }, { l: 'Starej se o sebe', r: 'Ok. Dobrou.' }] },
+    { id: 'p4', c: 'pet', cond: () => dayOf() >= 4, text: 'Danielka mi říkala, že jí slibuješ zmrzlinu. Nezapomeň na ni.', opts: [{ l: 'Nezapomenu, slibuju', r: 'Dobře. Věřím ti.' }, { l: 'Já vím, díky', r: 'Hlavně to splň.' }] }];
+  const RULES = {
+    dani: [[/miluj|rád tě|rada te|mám tě/, ['Já tebe nejvíc! 🥰', 'Já tě mám ráda až do měsíce a zpátky 🌙']], [/ahoj|čau|nazdar|dobrý den/, ['Ahoj tati! 😊']], [/škol|úkol|jedničk/, ['Ve škole bylo fajn. Měli jsme malování 🎨']], [/jíd|večeř|oběd|hlad|palačink/, ['Já mám ráda palačinky 🥞 Uděláš mi je?']], [/dobrou noc|spát|spinkat/, ['Dobrou noc tati 😴💤 Pusu!']], [/zmrzlin/, ['Já chci jahodovou a čokoládovou! 🍓🍫']], [/oktávk|auto|rez/, ['Naše Oktávka je nejhezčí na světě. I s rezavým flekem 🚗']]],
+    eli: [[/miluj|rád tě/, ['jo jo, já tebe taky ❤️', 'tati nebuď trapnej 😳 ...ale taky']], [/ahoj|čau|nazdar/, ['čau', 'ahoj tati']], [/peníz|kapes|stovk|prachy/, ['jako že mi pošleš? 😏', 'tati, stačí 200 😅']], [/škol|úkol/, ['škola jak škola. nuda']], [/kino|kámoš|klára/, ['jdeme v sobotu. snad. 🍿']], [/oktávk|auto|rez/, ['tvoje Oktávka je jediný auto, co mi smrdí po svíčkový 😂']]],
+    pet: [[/omlouv|promiň|mrzí/, ['To je dobrý.', 'Díky. Mě to taky mrzí.']], [/miluj|chybí|stýská/, ['Nezačínej, prosím.', 'Ne. Nechme to být.']], [/ahoj|čau|nazdar/, ['Ahoj.']], [/holky|danielk|elišk|děti/, ['Holky jsou skvělé. Dělej si na ně čas.', 'Zlatíčka. Po tobě mají jen to dobré.']], [/oktávk|auto|rez/, ['Ta tvoje rez už má vlastní občanku 😄']], [/kafe|káv|benzink/, ['Káva z benzinky není kafe, ale chápu 😄']]]};
+  const FALL = { dani: ['😊', 'Tati, ty jsi legrační.', 'Jééé 🥰', 'A co dneska děláš? 🚗'], eli: ['ok', 'jj', '🙄', 'jasně tati', 'hm'], pet: ['Hm.', 'Možná.', 'Ok.', 'Jasně.'] };
+  const cName = id => CONTACTS.find(c => c.id === id).name;
+  function badge() { const n = CONTACTS.reduce((a, c) => a + CHAT[c.id].unread, 0) + (JOB.offers.length && !JOB.cur ? 0 : 0), b = $('gb-badge'); if (b) { b.textContent = n; b.style.display = n ? 'block' : 'none'; } }
+  function notify(t) { showToast(t); sfx.msg(); }
+  function addMsg(id, from, text) { const c = CHAT[id]; c.log.push({ f: from, t: text, h: fmtTime() }); if (from === 'them' && !(phoneOpen && phoneView === 'chat' && phoneChat === id)) c.unread++; badge(); if (phoneOpen) renderPhone(); }
+  function replyLater(id, text) { const c = CHAT[id]; c.typing = true; if (phoneOpen) renderPhone(); setTimeout(() => { c.typing = false; addMsg(id, 'them', text); if (!(phoneOpen && phoneView === 'chat' && phoneChat === id)) notify(`💬 ${cName(id)}: ${text}`); }, 1200 + Math.random() * 1300); }
+  function fireBeat(b) { const c = CHAT[b.c]; c.done[b.id] = 1; c.opts = b; addMsg(b.c, 'them', b.text); notify(`💬 ${cName(b.c)}: ${b.text}`); beatCool = 60 + Math.random() * 40; }
+  function beatsTick(dt) {
+    beatCool -= dt; beatT -= dt; if (beatT > 0 || beatCool > 0 || phoneOpen) return; beatT = 2;
+    const b = BEATS.find(x => !CHAT[x.c].done[x.id] && !CHAT[x.c].opts && x.cond()); if (b) fireBeat(b);
+  }
+  function answerBeat(id, k) { const c = CHAT[id], b = c.opts; if (!b) return; const o = b.opts[k]; c.opts = null; addMsg(id, 'me', o.l); replyLater(id, typeof o.r === 'function' ? o.r() : o.r); }
+  function sendText(id, text) {
+    text = text.trim(); if (!text) return; addMsg(id, 'me', text); const low = text.toLowerCase(), r = (RULES[id].find(x => x[0].test(low)) || [0, FALL[id]])[1]; replyLater(id, pick(r));
+  }
+
+  /* ---------- telefon: UI ---------- */
+  const phoneEl = document.createElement('div'); phoneEl.id = 'g-phone';
+  phoneEl.innerHTML = '<div class="ph-bar"><b id="ph-time"></b><span>📶 🔋</span></div><div class="ph-screen" id="ph-screen"></div><button class="ph-home" id="ph-home" aria-label="Domů"></button>'; cv.parentNode.appendChild(phoneEl);
+  const phScr = $('ph-screen'), esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  function renderPhone() {
+    $('ph-time').textContent = fmtTime(); const keep = $('ph-in') ? $('ph-in').value : '', hadFocus = document.activeElement && document.activeElement.id === 'ph-in', un = CONTACTS.reduce((a, c) => a + CHAT[c.id].unread, 0); let h = '';
+    if (phoneView === 'home') {
+      h = `<h4>Kotlik 📱</h4><div class="ph-card"><b>Den ${dayOf()} · ${fmtTime()}</b>💰 ${st.money} Kč · ⛽ ${Math.round(st.fuel)} % · ✔ ${STATS.jobs} zakázek</div>
+<div class="ph-grid"><button class="ph-app" data-ph="app" data-v="orders"><span>📦</span>Objednávky${JOB.offers.length && !JOB.cur ? `<i>${JOB.offers.length}</i>` : ''}</button>
+<button class="ph-app" data-ph="app" data-v="contacts"><span>💬</span>Kontakty${un ? `<i>${un}</i>` : ''}</button>
+<button class="ph-app" data-ph="app" data-v="menu"><span>⚙️</span>Menu</button></div>`;
+    } else if (phoneView === 'orders') {
+      const [px, pz] = playerPos(); h = '<h4><button class="ph-back" data-ph="home">‹</button>Objednávky</h4>';
+      if (JOB.cur) { const j = JOB.cur; h += `<div class="ph-card"><b>▶ Aktivní: ${j.type === 'wolt' ? '🍔 ' + esc(j.item) + ' pro ' + esc(j.name) : '🔧 ' + esc(j.name) + ': ' + esc(j.what)}</b>č.p. ${j.num} · ${Math.ceil(j.time)} s · ${j.reward} Kč<br><button class="ph-btn alt" data-ph="cancel">Zrušit (-20 Kč)</button></div>`; }
+      if (!JOB.offers.length) h += '<div class="ph-card">Žádné objednávky. Nové chodí každou chvíli…</div>';
+      JOB.offers.forEach((o, i) => { const c = offerCalc(o, px, pz); h += `<div class="ph-card"><b>${o.type === 'wolt' ? '🍔 Wolt: ' + esc(o.item) + ' pro ' + esc(o.name) : '🔧 Oprava: ' + esc(o.what)}</b>${o.type === 'wolt' ? esc(o.name) + ', ' : esc(o.name) + ', '}č.p. ${o.house.num}<br>~${Math.round(c.dist)} m · limit ${Math.round(c.time)} s · <b style="display:inline;color:#ffd21f">${c.reward} Kč</b><br><button class="ph-btn" data-ph="accept" data-i="${i}">${JOB.cur ? 'Máš zakázku' : 'Přijmout'}</button></div>`; });
+    } else if (phoneView === 'contacts') {
+      h = '<h4><button class="ph-back" data-ph="home">‹</button>Kontakty</h4>';
+      CONTACTS.forEach(c => { const ch = CHAT[c.id], last = ch.log.length ? ch.log[ch.log.length - 1].t : 'Zatím žádné zprávy'; h += `<button class="ph-row" data-ph="chat" data-id="${c.id}"><span class="ph-av" style="background:${c.col}33">${c.av}</span><span><b>${c.name}</b>${c.sub ? ' · ' + c.sub : ''}<small>${esc(last)}</small></span>${ch.unread ? `<u>${ch.unread}</u>` : ''}</button>`; });
+    } else if (phoneView === 'chat') {
+      const c = CONTACTS.find(x => x.id === phoneChat), ch = CHAT[c.id]; ch.unread = 0; badge();
+      h = `<h4><button class="ph-back" data-ph="app" data-v="contacts">‹</button>${c.av} ${c.name}</h4><div class="ph-msgs">${ch.log.map(m => `<div class="ph-m ${m.f}">${esc(m.t)}<small>${m.h}</small></div>`).join('') || '<div class="ph-card">Napiš první zprávu…</div>'}${ch.typing ? '<div class="ph-m them">píše…</div>' : ''}</div>`;
+      if (ch.opts) h += '<div class="ph-chips">' + ch.opts.opts.map((o, k) => `<button data-ph="opt" data-k="${k}">${esc(o.l)}</button>`).join('') + '</div>';
+      h += '<div class="ph-in"><input id="ph-in" placeholder="Napiš zprávu…" maxlength="120" autocomplete="off"><button class="ph-btn" data-ph="send">➤</button></div>';
+    }
+    phScr.innerHTML = h; const inp = $('ph-in'); if (inp) { inp.value = keep; if (hadFocus) inp.focus(); }
+    const ms = phScr.querySelector('.ph-msgs'); if (ms) phScr.scrollTop = phScr.scrollHeight;
+  }
+  function openPhone() {
+    if (st.mode === 'drive' && Math.abs(st.v) > 4) { showToast('Zastav auto, než vytáhneš telefon.'); return; } if (paused || (st.mode !== 'drive' && st.mode !== 'foot')) return;
+    phoneOpen = true; keys.gas = keys.brake = keys.left = keys.right = 0; phoneEl.classList.add('on'); renderPhone(); sfx.door();
+  }
+  function closePhone() { if (!phoneOpen) return; phoneOpen = false; phoneEl.classList.remove('on'); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }
+  const togglePhone = () => phoneOpen ? closePhone() : openPhone();
+  phoneEl.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('[data-ph]'); if (!b) return; const a = b.dataset.ph;
+    if (a === 'home') phoneView = 'home'; else if (a === 'app') { if (b.dataset.v === 'menu') { closePhone(); toggleMenu(); return; } phoneView = b.dataset.v; }
+    else if (a === 'chat') { phoneView = 'chat'; phoneChat = b.dataset.id; } else if (a === 'accept') { acceptOffer(+b.dataset.i); return; } else if (a === 'cancel') cancelJob();
+    else if (a === 'opt') { answerBeat(phoneChat, +b.dataset.k); return; } else if (a === 'send') { const i = $('ph-in'); if (i) { const v = i.value; i.value = ''; sendText(phoneChat, v); } return; }
+    renderPhone();
+  });
+  phoneEl.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'ph-in') { const v = e.target.value; e.target.value = ''; sendText(phoneChat, v); } });
+  $('ph-home').addEventListener('click', () => { if (phoneView === 'home') closePhone(); else { phoneView = 'home'; renderPhone(); } });
+  $('gb-phone').addEventListener('click', togglePhone); $('gb-menu').addEventListener('click', () => toggleMenu());
+
+  /* ---------- menu: ovládání, zvuk, grafika, hra ---------- */
+  const menuEl = document.createElement('div'); menuEl.id = 'g-menu'; cv.parentNode.appendChild(menuEl); let menuTab = 'ovl';
+  function toggleMenu(force) {
+    if (st.mode !== 'drive' && st.mode !== 'foot' && st.mode !== 'sleep') return; paused = force === undefined ? !paused : force; menuEl.classList.toggle('on', paused); if (paused) { closePhone(); renderMenu(); } else saveOpts();
+  }
+  function renderMenu() {
+    const T2 = [['ovl', 'Ovládání'], ['zvuk', 'Zvuk'], ['graf', 'Grafika'], ['hra', 'Hra']]; let b = '';
+    if (menuTab === 'ovl') b = `<table><tr><td>W / ↑ · S / ↓</td><td>Plyn · brzda a zpátečka</td></tr><tr><td>A / D · ← / →</td><td>Zatáčení</td></tr><tr><td>Mezerník</td><td>Blinkr</td></tr><tr><td>C</td><td>Kamera (zvenku / z kabiny)</td></tr>
+<tr><td>E</td><td>Vystoupit z auta / nastoupit</td></tr><tr><td>F</td><td>Natankovat u stojanu (za peníze)</td></tr><tr><td>Z</td><td>Jít spát (auto v zeleném poli u značky P na benzince)</td></tr>
+<tr><td>T</td><td>Telefon: objednávky, kontakty, zprávy</td></tr><tr><td>Pěšky</td><td>WASD chůze · Shift běh · táhni myší nebo ← → pro kameru</td></tr><tr><td>M</td><td>Zvuk zapnout / vypnout</td></tr><tr><td>Esc</td><td>Toto menu</td></tr><tr><td>Mobil</td><td>Volant a pedály vlevo/vpravo, joystick při chůzi, tlačítka 📱 a ☰ nahoře</td></tr></table>`;
+    else if (menuTab === 'zvuk') b = `<label><span>Hlasitost</span><input type="range" min="0" max="100" data-vol="master" value="${Math.round(VOL.master * 100)}"></label><label><span>Motor</span><input type="range" min="0" max="100" data-vol="engine" value="${Math.round(VOL.engine * 100)}"></label>
+<label><span>Vítr a déšť</span><input type="range" min="0" max="100" data-vol="amb" value="${Math.round(VOL.amb * 100)}"></label><label><span>Efekty a zprávy</span><input type="range" min="0" max="100" data-vol="fx" value="${Math.round(VOL.fx * 100)}"></label><label><span>Ztlumit vše</span><input type="checkbox" id="m-mute" ${AU.mute ? 'checked' : ''}></label>`;
+    else if (menuTab === 'graf') { const o = (v, t, cur) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${t}</option>`;
+      b = `<label><span>Rozlišení</span><select id="m-res">${o('auto', 'Auto (nativní, nejostřejší)', resKey)}${o('low', '720p', resKey)}${o('high', '1080p', resKey)}${o('ultra', '1440p', resKey)}</select></label>
+<label><span>Efekty (bloom…)</span><input type="checkbox" id="m-fx" ${fxOn ? 'checked' : ''} ${composer ? '' : 'disabled'}></label><label><span>Ostrost obrazu</span><input type="range" min="0" max="100" id="m-sharp" value="${Math.round(sharp * 100)}"></label>
+<label><span>Počasí</span><select id="m-wx">${o('auto', 'Automaticky', weatherMode)}${o('clear', 'Jasno', weatherMode)}${o('rain', 'Déšť', weatherMode)}${o('fog', 'Mlha', weatherMode)}</select></label>
+<label><span>Rychlost času</span><select id="m-ts">${o(0, 'Zastaveno', tspeed)}${o(.5, 'Pomalu', tspeed)}${o(1, 'Normálně (den ≈ 18 min)', tspeed)}${o(2, 'Rychle', tspeed)}</select></label>`; }
+    else b = `<p>Den ${dayOf()} · ${fmtTime()} · 💰 ${st.money} Kč · splněno zakázek: ${STATS.jobs}</p><p>Hra se ukládá sama (peníze, den, zprávy). Spaním na benzince přeskočíš noc a začne nový den.</p><div class="mrow"><button class="mbtn main" data-m="resume">Pokračovat</button><button class="mbtn" data-m="save">Uložit teď</button><button class="mbtn" data-m="new">Nová hra</button></div>`;
+    menuEl.innerHTML = `<div class="mp"><h3>Menu</h3><div class="tabs">${T2.map(t => `<button data-tab="${t[0]}" class="${menuTab === t[0] ? 'on' : ''}">${t[1]}</button>`).join('')}</div>${b}<div class="mrow"><button class="mbtn main" data-m="resume">Zavřít (Esc)</button></div></div>`;
+  }
+  menuEl.addEventListener('click', e => {
+    const t = e.target.closest && e.target.closest('button'); if (!t) return;
+    if (t.dataset.tab) { menuTab = t.dataset.tab; renderMenu(); } else if (t.dataset.m === 'resume') toggleMenu(false);
+    else if (t.dataset.m === 'save') { saveGame(); showToast('Uloženo.'); } else if (t.dataset.m === 'new') { if (confirm('Opravdu začít novou hru? Smaže se uložený postup.')) { newGame(); toggleMenu(false); } }
+  });
+  menuEl.addEventListener('input', e => {
+    const t = e.target; if (t.dataset.vol) VOL[t.dataset.vol] = t.value / 100; else if (t.id === 'm-sharp') sharp = t.value / 100; saveOpts();
+  });
+  menuEl.addEventListener('change', e => {
+    const t = e.target;
+    if (t.id === 'm-mute') AU.mute = t.checked; else if (t.id === 'm-fx') { if (composer) setFx(t.checked); } else if (t.id === 'm-res') setRes(t.value);
+    else if (t.id === 'm-wx') weatherSet(t.value); else if (t.id === 'm-ts') { tspeed = +t.value; WT.mul = tspeed; } saveOpts(); renderMenu();
+  });
+
+  /* ---------- čas, nový den, spánek, ukládání ---------- */
+  function timeTick(dt) {
+    if (st.mode === 'drive' || st.mode === 'foot') {
+      WT.abs += dt * WT.scale * WT.mul; if (dayOf() !== lastDay) lastDay = dayOf();
+      if (weatherMode === 'auto' && WT.abs >= wx.next) { const r = Math.random(), nm = r < .6 ? 'golden' : r < .85 ? 'rain' : 'fog'; wx.next = WT.abs + 120 + Math.random() * 240; if (nm !== mood) { mood = nm; applyWeather(); } }
+      tAcc += dt; if (tAcc > .15) { tAcc = 0; timeApply(); }
+      saveT += dt; if (saveT > 8) { saveT = 0; saveGame(); }
+    } else timeApply();
+    if (phoneOpen && ((tAcc === 0) || false)) { const e = $('ph-time'); if (e) e.textContent = fmtTime(); }
+  }
+  function trySleep() {
+    if (st.mode !== 'drive') return;
+    const inBay = Math.abs(st.x - BX) < 1.7 && Math.abs(st.z - BZ) < 2.6 && Math.abs(Math.cos(st.psi)) > .85 && Math.abs(st.v) < 1.2;
+    if (!inBay) { tip('Zaparkuj v zeleném poli u značky P na benzince a stiskni Z.', 4); return; }
+    closePhone(); st.mode = 'sleep'; st.v = 0; st.sleep = 0; st.sleepT = 0; st.done = 0; st.sleepFrom = WT.abs; st.wakeAt = Math.floor(WT.abs / 1440) * 1440 + 7 * 60 + (hourOf() >= 7 ? 1440 : 0); saveGame();
+  }
+  function saveGame() {
+    try { const ch = {}; CONTACTS.forEach(c => ch[c.id] = { log: CHAT[c.id].log.slice(-40), unread: CHAT[c.id].unread, done: CHAT[c.id].done, opts: CHAT[c.id].opts ? CHAT[c.id].opts.id : null });
+      localStorage.setItem('kotlikSave2', JSON.stringify({ money: st.money, abs: WT.abs, fuel: st.fuel, jobs: STATS.jobs, chat: ch })); } catch (e) { }
+  }
+  function applySave() {
+    let d = null; try { d = JSON.parse(localStorage.getItem('kotlikSave2') || 'null'); } catch (e) { } if (!d) return;
+    st.money = d.money || 0; WT.abs = d.abs || 8 * 60; st.fuel = clamp(d.fuel == null ? 100 : d.fuel, 0, 100); STATS.jobs = d.jobs || 0; lastDay = dayOf(); wx.next = 0;
+    CONTACTS.forEach(c => { const s = d.chat && d.chat[c.id]; if (s) { CHAT[c.id].log = s.log || []; CHAT[c.id].unread = s.unread || 0; CHAT[c.id].done = s.done || {}; CHAT[c.id].opts = s.opts ? BEATS.find(b => b.id === s.opts) || null : null; } }); badge(); timeApply();
+  }
+  function newGame() {
+    try { localStorage.removeItem('kotlikSave2'); } catch (e) { } WT.abs = 8 * 60; STATS.jobs = 0; lastDay = 1; wx.next = 0;
+    CONTACTS.forEach(c => CHAT[c.id] = { log: [], unread: 0, opts: null, done: {}, typing: false }); reset(); st.mode = 'drive'; badge(); closePhone(); timeApply();
+  }
+  function uiSync() { const on = st.mode === 'drive' || st.mode === 'foot' || st.mode === 'sleep'; btnsEl.style.display = on ? 'flex' : 'none'; if (!on) { closePhone(); if (paused) { paused = false; menuEl.classList.remove('on'); } } }
+  badge(); try { if (localStorage.getItem('kotlikSave2')) $('g-start').textContent = 'Pokračovat'; } catch (e) { }
 
   function update(dt) {
     st.t += dt; skyU.time.value = st.t; windU.value = st.t; if (st.tipT > 0) st.tipT -= dt; if (st.bumpT > 0) st.bumpT -= dt;
     if (act.exit) { act.exit = 0; if (st.mode === 'drive' && Math.abs(st.v) < 1.6) exitCar(); else if (st.mode === 'foot' && Math.hypot(fs.x - st.x, fs.z - st.z) < 3.8) enterCar(); }
+    timeTick(dt); if (act.sleep) { act.sleep = 0; trySleep(); }
+    if (st.mode === 'drive' || st.mode === 'foot') beatsTick(dt);
     if (gmode === 'job' && (st.mode === 'drive' || st.mode === 'foot')) jobTick(dt); else act.fuel = 0;
     if (gmode === 'job' && (st.mode === 'drive' || st.mode === 'foot')) { st.s = nearestS(st.x, st.z); st.B = st.x > 20 && Math.abs(st.z - ZB) < 14; }
     const fx = -Math.sin(st.psi), fz = -Math.cos(st.psi);
@@ -1138,12 +1380,11 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     } else if (st.mode === 'foot') {
       footUpdate(dt);
     } else if (st.mode === 'sleep') {
-      st.sleep = Math.min(1, st.sleep + dt / 4); st.sleepT += dt; st.v = 0; setNight(sm(0, 1, st.sleep));
+      st.sleep = Math.min(1, st.sleep + dt / 4); st.sleepT += dt; st.v = 0; { const pr = clamp(st.sleepT / 7, 0, 1), ee = pr * pr * (3 - 2 * pr); WT.abs = lerp(st.sleepFrom, st.wakeAt, ee); }
       if (photoOK) { sleepBox.style.display = ''; sleepBox.classList.toggle('on', st.sleep > .4); }
       if (st.sleepT > 8 && !st.done) {
-        st.done = 1; const j = ['Kotlik chrápe jako kotel v únoru.', 'Ráno ho čeká výměna sifonu a rozvaděč.', 'Oktávka tiká, chladne a drží pohromadě jen z cti.', 'Po probuzení si objedná Wolt sám sobě.'];
-        const tt = st.time + st.penalty;
-        say('Kotlik se vyspal', `Cesta z garáže: ${tt.toFixed(0)} s${st.penalty ? ` (z toho ${st.penalty} s trestných)` : ''}. ${st.rust ? 'Dojel jsi na rez.' : 'Zbylo ti ' + Math.round(st.fuel) + ' % nafty.'}<br>${j[Math.floor(Math.random() * j.length)]}`, 'Jet znovu', true);
+        st.done = 1; WT.abs = st.wakeAt; st.mode = 'drive'; st.sleep = 0; st.sleepT = 0; st.v = 0; sleepBox.classList.remove('on'); timeApply(); lastDay = dayOf();
+        showBanner('Dobré ráno!', `Den ${dayOf()} · ${fmtTime()} · máš ${st.money} Kč`, 4500); sfx.beep(); saveGame();
       }
     }
     // provoz
@@ -1241,13 +1482,19 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
       else if (st.B && onApron(st.x, st.z)) s = 'Zajeď do zeleného pole u značky P. Zpátečka: drž S.';
     }
     if (st.mode === 'foot') s = st.tipT > 0 ? st.tip : st.hint; else if (st.mode === 'drive' && !s && st.hint) s = st.hint;
-    hTip.textContent = s; hTip.classList.toggle('on', !!s); hudJob(); touchSync();
+    hTip.textContent = s; hTip.classList.toggle('on', !!s); hudJob(); touchSync(); uiSync();
   }
 
   /* ---------- ovládání: WASD + mezerník ---------- */
   const map = { KeyW: 'gas', ArrowUp: 'gas', KeyS: 'brake', ArrowDown: 'brake', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right' };
   addEventListener('keydown', e => {
-    if (e.code === 'KeyM' && !e.repeat) AU.mute = !AU.mute;
+    const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.code === 'Escape') { if (phoneOpen) closePhone(); else toggleMenu(); return; }
+    if (typing) return;
+    if (e.code === 'KeyM' && !e.repeat) { AU.mute = !AU.mute; saveOpts(); }
+    if (paused) return;
+    if (e.code === 'KeyT' && !e.repeat && (st.mode === 'drive' || st.mode === 'foot')) { togglePhone(); e.preventDefault(); return; }
+    if (phoneOpen) return;
     if (st.mode !== 'drive' && st.mode !== 'foot') return;
     if (st.mode === 'foot' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) { keys[e.code === 'ArrowLeft' ? 'camL' : 'camR'] = 1; e.preventDefault(); return; }
     if (map[e.code]) { keys[map[e.code]] = 1; e.preventDefault(); }
@@ -1255,6 +1502,7 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
     if (e.code === 'KeyC' && !e.repeat) camMode = 1 - camMode;
     if (e.code === 'KeyE' && !e.repeat) act.exit = 1;
     if (e.code === 'KeyF' && !e.repeat) act.fuel = 1;
+    if (e.code === 'KeyZ' && !e.repeat) act.sleep = 1;
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') keys.run = 1;
   });
   addEventListener('keyup', e => {
@@ -1271,32 +1519,32 @@ c+=(fract(sin(dot(vUv*res+time,vec2(12.9898,78.233)))*43758.5453)-.5)*.016;gl_Fr
   const bFx = $('g-fx');
   function refreshOpts() {
     document.querySelectorAll('.g-sk button').forEach(b => b.classList.toggle('on', b.dataset.skin === skin));
-    document.querySelectorAll('.g-mo button').forEach(b => b.classList.toggle('on', b.dataset.mood === mood));
+    document.querySelectorAll('.g-mo button').forEach(b => b.classList.toggle('on', (b.dataset.mood === 'golden' ? 'clear' : b.dataset.mood) === weatherMode));
     document.querySelectorAll('.g-gm button').forEach(b => b.classList.toggle('on', b.dataset.gm === gmode));
     document.querySelectorAll('.g-rs button').forEach(b => b.classList.toggle('on', b.dataset.res === resKey));
     if (bFx) { bFx.textContent = 'Efekty: ' + (composer ? (fxOn ? 'zap' : 'vyp') : 'nedostupné'); bFx.classList.toggle('on', !!composer && fxOn); }
-    try { localStorage.setItem('kotlikOpts', JSON.stringify({ skin, mood, fx: fxOn, res: resKey, gm: gmode })); } catch (e) { }
+    saveOpts();
   }
   $('g-ov').addEventListener('click', e => {
     const b = e.target.closest && e.target.closest('button'); if (!b) return;
     if (b.dataset.skin) { skin = b.dataset.skin; applySkin(skin); }
-    else if (b.dataset.gm) { gmode = b.dataset.gm; }
-    else if (b.dataset.mood) { mood = b.dataset.mood; setNight(0); applyWeather(); }
+    else if (b.dataset.mood) { weatherSet(b.dataset.mood === 'golden' ? 'clear' : b.dataset.mood); }
     else if (b.dataset.res) { setRes(b.dataset.res); }
     else if (b.id === 'g-fx') { if (composer) setFx(!fxOn); }
     else return;
     refreshOpts();
   });
   if (composer) setFx(saved.fx !== false);
-  setRes(resKey); setNight(0); refreshOpts();
-  $('g-start').addEventListener('click', () => { audioInit(); reset(); st.mode = 'drive'; $('g-ov').classList.add('hide'); $('g-start').blur(); if (gmode === 'job') tip('Směna začíná! Za chvíli zazvoní první zakázka.', 4); });
+  setRes(resKey); timeApply(); refreshOpts();
+  $('g-start').addEventListener('click', () => { audioInit(); reset(); applySave(); st.mode = 'drive'; $('g-ov').classList.add('hide'); $('g-start').blur(); tip('Vytáhni telefon (T) a vyber si objednávku. Esc = menu.', 5); });
   new IntersectionObserver(e => vis = e[0].isIntersecting).observe(cv);
+  { let rzT = 0; if (window.ResizeObserver) new ResizeObserver(() => { if (resKey !== 'auto') return; clearTimeout(rzT); rzT = setTimeout(() => { const d = resDims('auto'); if (d[0] !== cv.width) setRes('auto'); }, 200); }).observe(cv); }
 
   function loop(ts) {
     const dt = clamp((ts - last) / 1000 || 0, 0, .05); last = ts;
     if (vis) {
-      update(dt);
-      if (fxOn && composer) { finalPass.uniforms.exposure.value = renderer.toneMappingExposure; finalPass.uniforms.time.value = st.t % 10; composer.render(); }
+      update(paused ? 0 : dt);
+      if (fxOn && composer) { finalPass.uniforms.exposure.value = renderer.toneMappingExposure; finalPass.uniforms.sharp.value = sharp; finalPass.uniforms.time.value = st.t % 10; composer.render(); }
       else renderer.render(scene, camera);
     }
     requestAnimationFrame(loop);
